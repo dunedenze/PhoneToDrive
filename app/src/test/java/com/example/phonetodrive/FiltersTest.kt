@@ -44,8 +44,8 @@ class FiltersTest {
     fun summaryDescribesTheFolder() {
         val text = FolderJob(
             id = "x", localUri = "u", afterCopy = AfterCopy.MOVE,
-            dailyTime = "02:00", types = setOf("PHOTOS"),
+            schedule = Schedules.DAILY, time = "02:00", types = setOf("PHOTOS"),
         ).summary()
-        assertEquals("Move after copy · Daily 02:00 · photos", text)
+        assertEquals("Move after copy · Every day at 02:00 · photos", text)
     }
 }

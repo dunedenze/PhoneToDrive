@@ -51,8 +51,8 @@ object Scheduler {
     /** Sets up the daily run for one folder. A blank time removes its schedule. */
     fun apply(ctx: Context, job: FolderJob, chargingOnly: Boolean) {
         val wm = WorkManager.getInstance(ctx)
-        val time = parseTime(job.dailyTime)
-        if (time == null) {
+        val time = parseTime(job.time)
+        if (!Schedules.active(job) || time == null) {
             wm.cancelUniqueWork(dailyName(job.id))
             return
         }

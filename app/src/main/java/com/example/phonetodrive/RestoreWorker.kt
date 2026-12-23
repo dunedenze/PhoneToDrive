@@ -20,6 +20,9 @@ class RestoreWorker(private val ctx: Context, params: WorkerParameters) : Worker
 
     override fun doWork(): Result {
         val settings = Settings.load(ctx)
+        if (settings.passwordUnreadable) {
+            return fail("the saved router password can't be read. Type it in again on the main screen.")
+        }
         val remote = inputData.getString(Scheduler.KEY_REMOTE) ?: ""
         val localUri = inputData.getString(Scheduler.KEY_LOCAL) ?: ""
         val dest = DocumentFile.fromTreeUri(ctx, Uri.parse(localUri))
@@ -72,6 +75,8 @@ class RestoreWorker(private val ctx: Context, params: WorkerParameters) : Worker
         for (e in entries) {
             val name = e.fileName
             if (name == "." || name == "..") continue
+            // Half-written files from an interrupted backup. They are never restored.
+            if (name.endsWith(SyncWorker.TEMP_SUFFIX)) continue
             val path = if (remote.isEmpty()) name else "$remote\\$name"
             val isDir = (e.fileAttributes and com.hierynomus.msfscc.FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
             if (isDir) {

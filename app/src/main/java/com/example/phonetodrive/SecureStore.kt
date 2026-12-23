@@ -18,6 +18,11 @@ object SecureStore {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
 
+    /**
+     * One key for the app. Synchronised so two threads can't each create a key: the second
+     * would replace the first, and text encrypted with the first could never be read again.
+     */
+    @Synchronized
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
@@ -33,12 +38,18 @@ object SecureStore {
         return gen.generateKey()
     }
 
-    /** Returns the encrypted text as Base64: the 12-byte IV followed by the ciphertext. */
+    /**
+     * Returns the encrypted text as Base64: the 12-byte IV followed by the ciphertext.
+     * The result is decrypted again before it is returned, so a value that can't be read
+     * back is never saved.
+     */
     fun encrypt(plain: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val data = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv + data, Base64.NO_WRAP)
+        val encoded = Base64.encodeToString(cipher.iv + data, Base64.NO_WRAP)
+        check(decrypt(encoded) == plain) { "saved password does not read back" }
+        return encoded
     }
 
     fun decrypt(encoded: String): String {

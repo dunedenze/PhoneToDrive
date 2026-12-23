@@ -26,26 +26,81 @@ import java.io.InputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.EnumSet
+import java.util.UUID
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+
+/**
+ * Only one backup runs at a time. A run that starts while another is still finishing its
+ * current file waits here, so two runs never write the same file on the router.
+ */
+object BackupLock {
+    private val permit = Semaphore(1)
+
+    /** Waits for the permit. Returns false if [stopped] becomes true first. */
+    fun acquire(stopped: () -> Boolean, onWaiting: () -> Unit): Boolean {
+        if (permit.tryAcquire()) return true
+        onWaiting()
+        while (!stopped()) {
+            if (permit.tryAcquire(500, TimeUnit.MILLISECONDS)) return true
+        }
+        return false
+    }
+
+    fun release() = permit.release()
+}
 
 /**
  * Backs up the phone folders to the USB drive. Runs every enabled folder, or only the one
- * named in its input. When a phone copy is going to be deleted or moved, the copy on the
- * drive is checked with SHA-256 first.
+ * named in its input.
+ *
+ * Each file is first written to a temporary name ending in [TEMP_SUFFIX], checked, and then
+ * renamed to its real name. So a copy that is cut off never replaces a good file. When the
+ * phone copy will be deleted or moved, the drive copy is checked with SHA-256 first.
  */
 class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
 
     private class Summary(val name: String, val copied: Int, val failed: Int, val lastError: String)
 
     override fun doWork(): Result {
+        val acquired = BackupLock.acquire(
+            stopped = { isStopped },
+            onWaiting = { setProgressAsync(workDataOf("waiting" to true)) },
+        )
+        if (!acquired) {
+            Settings.addRun(ctx, "Stopped before it started")
+            return Result.success()
+        }
+        return try {
+            runBackup()
+        } finally {
+            BackupLock.release()
+        }
+    }
+
+    private fun runBackup(): Result {
         val settings = Settings.load(ctx)
+        if (settings.passwordUnreadable) {
+            // Don't try to log in with an empty password: repeated bad logins can lock the account.
+            val msg = "Failed: the saved router password can't be read. Type it in again on the main screen."
+            Settings.addRun(ctx, msg)
+            notify(msg)
+            return Result.failure()
+        }
         if (!settings.configured) {
             Settings.addRun(ctx, "Not set up yet: find the drive first")
             return Result.failure()
         }
         val only = inputData.getString(Scheduler.KEY_FOLDER)
-        val jobs = Folders.load(ctx).filter { it.enabled && it.localUri.isNotEmpty() && (only == null || it.id == only) }
+        val today = java.time.LocalDate.now()
+        val jobs = Folders.load(ctx).filter {
+            it.enabled && it.localUri.isNotEmpty() && (only == null || it.id == only) &&
+                // A scheduled run only backs up folders that are due today.
+                (only == null || Schedules.isDue(it, today))
+        }
         if (jobs.isEmpty()) {
-            Settings.addRun(ctx, "No folders to back up")
+            // A scheduled run on a day that is not one of its days is normal: say nothing.
+            if (only == null) Settings.addRun(ctx, "No folders to back up")
             return Result.success()
         }
 
@@ -108,19 +163,19 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
                 try {
                     ensureRemoteDir(share, remote.substringBeforeLast('\\', ""))
                     if (!upload(share, file, remote, verify)) {
-                        throw IllegalStateException("copy on the drive doesn't match ${file.name}")
+                        throw IllegalStateException("the drive copy doesn't match the phone file")
                     }
                     when (job.afterCopy) {
                         AfterCopy.KEEP -> Unit
                         AfterCopy.DELETE -> if (!file.delete()) {
-                            throw IllegalStateException("couldn't delete ${file.name}")
+                            throw IllegalStateException("couldn't delete the phone copy")
                         }
                         AfterCopy.MOVE -> moveLocal(root, file, rel)
                     }
                     copied++
                 } catch (e: Exception) {
                     failed++
-                    lastError = "${file.name}: ${e.message ?: e.javaClass.simpleName}"
+                    lastError = "${file.name}: ${Smb.explain(e)}"
                 }
             }
         }
@@ -149,8 +204,9 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
     }
 
     /**
-     * Uploads [src] to [remote]. Returns true when the copy on the drive is good.
-     * With [verify], the drive's copy is read back and its SHA-256 must match the phone file.
+     * Copies [src] to [remote] through a temporary file, then renames it into place.
+     * Returns true when the drive copy is good. With [verify], the drive copy's SHA-256 must
+     * match the phone file before the rename.
      */
     private fun upload(share: DiskShare, src: DocumentFile, remote: String, verify: Boolean): Boolean {
         val size = src.length()
@@ -162,24 +218,45 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
             }
         }
 
-        val digest = MessageDigest.getInstance("SHA-256")
-        share.openFile(
-            remote,
-            EnumSet.of(AccessMask.GENERIC_WRITE),
-            EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
-            EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
-            SMB2CreateDisposition.FILE_OVERWRITE_IF,
-            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
-        ).use { remoteFile ->
-            val input = ctx.contentResolver.openInputStream(src.uri)
-                ?: throw IllegalStateException("can't read ${src.name}")
-            DigestInputStream(input, digest).use { din ->
-                remoteFile.outputStream.use { out -> din.copyTo(out, 256 * 1024) }
+        // A unique name, so nothing else on the router holds it open.
+        val temp = "$remote.${UUID.randomUUID().toString().take(8)}$TEMP_SUFFIX"
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            // Write, then close the handle before checking, so the check can open the file.
+            share.openFile(
+                temp,
+                EnumSet.of(AccessMask.GENERIC_WRITE),
+                EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+                SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
+            ).use { remoteFile ->
+                val input = ctx.contentResolver.openInputStream(src.uri)
+                    ?: throw IllegalStateException("can't read ${src.name}")
+                DigestInputStream(input, digest).use { din ->
+                    remoteFile.outputStream.use { out -> din.copyTo(out, 256 * 1024) }
+                }
             }
+            if (share.getFileInformation(temp).standardInformation.endOfFile != size) {
+                throw IllegalStateException("the drive stored a different size")
+            }
+            if (verify && !remoteHash(share, temp).contentEquals(digest.digest())) {
+                throw IllegalStateException("the drive copy doesn't match the phone file")
+            }
+            // Rename the verified temporary file over the real name.
+            share.openFile(
+                temp,
+                EnumSet.of(AccessMask.DELETE),
+                null,
+                EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_WRITE, SMB2ShareAccess.FILE_SHARE_DELETE),
+                SMB2CreateDisposition.FILE_OPEN,
+                null
+            ).use { it.rename(remote, true) }
+            return share.getFileInformation(remote).standardInformation.endOfFile == size
+        } catch (e: Exception) {
+            runCatching { if (share.fileExists(temp)) share.rm(temp) }
+            throw e
         }
-
-        if (share.getFileInformation(remote).standardInformation.endOfFile != size) return false
-        return !verify || remoteHash(share, remote).contentEquals(digest.digest())
     }
 
     private fun remoteHash(share: DiskShare, remote: String): ByteArray {
@@ -266,8 +343,10 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
         NotificationManagerCompat.from(ctx).notify(NOTIFY_ID, n)
     }
 
-    private companion object {
-        const val CHANNEL_ID = "backup_results"
-        const val NOTIFY_ID = 1
+    companion object {
+        /** Suffix for files being written. Restore skips them. */
+        const val TEMP_SUFFIX = ".ptd-part"
+        private const val CHANNEL_ID = "backup_results"
+        private const val NOTIFY_ID = 1
     }
 }
