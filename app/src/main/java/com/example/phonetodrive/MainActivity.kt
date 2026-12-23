@@ -1,0 +1,153 @@
+package com.example.phonetodrive
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.text.InputType
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var root: LinearLayout
+    private lateinit var hostField: EditText
+    private lateinit var shareField: EditText
+    private lateinit var userField: EditText
+    private lateinit var passField: EditText
+    private lateinit var remoteField: EditText
+    private lateinit var intervalField: EditText
+    private lateinit var folderLabel: TextView
+    private lateinit var statusView: TextView
+    private lateinit var modeGroup: RadioGroup
+    private var folderUri = ""
+
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            folderUri = uri.toString()
+            folderLabel.text = folderText()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val s = Settings.load(this)
+        folderUri = s.localFolderUri
+
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 48, 48, 48)
+        }
+        setContentView(ScrollView(this).apply { addView(root) })
+
+        root.addText("USB drive on the router (SMB)", bold = true)
+        hostField = root.addField("Router address (e.g. 192.168.1.1)", s.host)
+        shareField = root.addField("Share name of the USB drive", s.share)
+        userField = root.addField("Username", s.user)
+        passField = root.addField("Password", s.password, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        remoteField = root.addField("Folder on the drive (optional, e.g. Phone)", s.remoteFolder)
+
+        root.addText("Phone folder to back up", bold = true)
+        folderLabel = root.addText(folderText())
+        root.addButton("Choose folder") { pickFolder.launch(null) }
+
+        root.addText("After a file is backed up", bold = true)
+        modeGroup = RadioGroup(this)
+        listOf(
+            AfterCopy.KEEP to "Keep it on the phone",
+            AfterCopy.DELETE to "Delete it from the phone",
+            AfterCopy.MOVE to "Move it to a \"$BACKUP_FOLDER\" folder",
+        ).forEach { (mode, label) ->
+            modeGroup.addView(RadioButton(this).apply {
+                id = View.generateViewId()
+                text = label
+                tag = mode.name
+                isChecked = mode == s.afterCopy
+            })
+        }
+        root.addView(modeGroup)
+
+        intervalField = root.addField(
+            "Run every (hours, 0 = only when you press Run now)",
+            s.intervalHours.toString(),
+            InputType.TYPE_CLASS_NUMBER,
+        )
+
+        root.addButton("Save and schedule") {
+            save()
+            statusView.text = "Saved. " + Settings.lastStatus(this)
+        }
+        root.addButton("Run now") {
+            save()
+            Scheduler.runNow(this)
+            statusView.text = "Started. Check the status in a minute."
+        }
+
+        root.addText("Last run", bold = true)
+        statusView = root.addText(Settings.lastStatus(this))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::statusView.isInitialized) statusView.text = Settings.lastStatus(this)
+    }
+
+    private fun folderText(): String =
+        if (folderUri.isEmpty()) "No folder chosen"
+        else "Folder: " + (Uri.parse(folderUri).lastPathSegment ?: folderUri)
+
+    private fun save(): Settings {
+        val mode = (modeGroup.findViewById<RadioButton>(modeGroup.checkedRadioButtonId)?.tag as? String)
+            ?.let { AfterCopy.valueOf(it) } ?: AfterCopy.KEEP
+        val s = Settings(
+            host = hostField.text.toString().trim(),
+            share = shareField.text.toString().trim(),
+            user = userField.text.toString().trim(),
+            password = passField.text.toString(),
+            remoteFolder = remoteField.text.toString().trim(),
+            localFolderUri = folderUri,
+            afterCopy = mode,
+            intervalHours = intervalField.text.toString().toLongOrNull() ?: 6L,
+        )
+        s.save(this)
+        Scheduler.apply(this, s)
+        return s
+    }
+
+    private fun LinearLayout.addText(label: String, bold: Boolean = false): TextView {
+        val tv = TextView(context).apply {
+            text = label
+            textSize = if (bold) 18f else 15f
+            setPadding(0, 36, 0, 12)
+        }
+        addView(tv)
+        return tv
+    }
+
+    private fun LinearLayout.addField(label: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT): EditText {
+        addText(label)
+        val field = EditText(context).apply {
+            setText(value)
+            inputType = type
+        }
+        addView(field)
+        return field
+    }
+
+    private fun LinearLayout.addButton(label: String, onClick: () -> Unit): Button {
+        val b = Button(context).apply {
+            text = label
+            setOnClickListener { onClick() }
+        }
+        addView(b)
+        return b
+    }
+}
