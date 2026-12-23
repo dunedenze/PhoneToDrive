@@ -17,7 +17,8 @@ data class Settings(
     val remoteFolder: String = "",
     val localFolderUri: String = "",
     val afterCopy: AfterCopy = AfterCopy.KEEP,
-    val intervalHours: Long = 6,
+    /** Time of day for the daily run, "HH:mm". Blank means only "Run now". */
+    val dailyTime: String = "02:00",
 ) {
     fun save(ctx: Context) {
         prefs(ctx).edit()
@@ -28,7 +29,7 @@ data class Settings(
             .putString("remoteFolder", remoteFolder)
             .putString("localFolderUri", localFolderUri)
             .putString("afterCopy", afterCopy.name)
-            .putLong("intervalHours", intervalHours)
+            .putString("dailyTime", dailyTime)
             .apply()
     }
 
@@ -46,7 +47,7 @@ data class Settings(
                 remoteFolder = p.getString("remoteFolder", "") ?: "",
                 localFolderUri = p.getString("localFolderUri", "") ?: "",
                 afterCopy = AfterCopy.valueOf(p.getString("afterCopy", AfterCopy.KEEP.name) ?: AfterCopy.KEEP.name),
-                intervalHours = p.getLong("intervalHours", 6L),
+                dailyTime = p.getString("dailyTime", "02:00") ?: "02:00",
             )
         }
 

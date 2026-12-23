@@ -1,10 +1,12 @@
 package com.example.phonetodrive
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -26,7 +28,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var userField: EditText
     private lateinit var passField: EditText
     private lateinit var remoteField: EditText
-    private lateinit var intervalField: EditText
+    private lateinit var timeField: EditText
     private lateinit var folderLabel: TextView
     private lateinit var statusView: TextView
     private lateinit var modeGroup: RadioGroup
@@ -40,9 +42,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val s = Settings.load(this)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) // so run results can show as notifications
+        }
         folderUri = s.localFolderUri
 
         root = LinearLayout(this).apply {
@@ -83,18 +92,16 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(modeGroup)
 
-        intervalField = root.addField(
-            "Run every (hours, 0 = only when you press Run now)",
-            s.intervalHours.toString(),
-            InputType.TYPE_CLASS_NUMBER,
+        timeField = root.addField(
+            "Run every day at (24-hour time, e.g. 02:00; leave blank to only use Run now)",
+            s.dailyTime,
         )
 
         root.addButton("Save and schedule") {
-            save()
-            statusView.text = "Saved. " + Settings.lastStatus(this)
+            if (save() != null) statusView.text = "Saved. " + Settings.lastStatus(this)
         }
         root.addButton("Run now") {
-            save()
+            if (save() == null) return@addButton
             Scheduler.runNow(this)
             statusView.text = "Started. Check the status in a minute."
         }
@@ -160,8 +167,14 @@ class MainActivity : ComponentActivity() {
         if (folderUri.isEmpty()) "No folder chosen"
         else "Folder: " + (Uri.parse(folderUri).lastPathSegment ?: folderUri)
 
-    private fun save(): Settings {
-        val mode = (modeGroup.findViewById<RadioButton>(modeGroup.checkedRadioButtonId)?.tag as? String)
+    /** Saves the form and reschedules. Returns null, and shows a message, if the time is not valid. */
+    private fun save(): Settings? {
+        val time = timeField.text.toString().trim()
+        if (time.isNotEmpty() && Scheduler.parseTime(time) == null) {
+            statusView.text = "The daily time must look like 02:00 (24-hour clock), or be left blank."
+            return null
+        }
+        val mode =(modeGroup.findViewById<RadioButton>(modeGroup.checkedRadioButtonId)?.tag as? String)
             ?.let { AfterCopy.valueOf(it) } ?: AfterCopy.KEEP
         val s = Settings(
             host = hostField.text.toString().trim(),
@@ -171,7 +184,7 @@ class MainActivity : ComponentActivity() {
             remoteFolder = remoteField.text.toString().trim(),
             localFolderUri = folderUri,
             afterCopy = mode,
-            intervalHours = intervalField.text.toString().toLongOrNull() ?: 6L,
+            dailyTime = time,
         )
         s.save(this)
         Scheduler.apply(this, s)

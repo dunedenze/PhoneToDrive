@@ -1,7 +1,15 @@
 package com.example.phonetodrive
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -11,33 +19,49 @@ import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.share.DiskShare
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.EnumSet
 
 /**
  * Copies every file in the chosen phone folder (including subfolders) to the
- * USB drive on the router. A file is only deleted or moved after its copy on
- * the drive has been checked to be the same size.
+ * USB drive on the router. When the phone copy is going to be deleted or moved,
+ * the copy on the drive is checked with SHA-256 first, so a file is only removed
+ * after its copy is confirmed identical.
  */
 class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
+
+    private class Summary(val copied: Int, val failed: Int, val lastError: String, val stopped: Boolean)
 
     override fun doWork(): Result {
         val s = Settings.load(ctx)
         if (s.host.isBlank() || s.share.isBlank() || s.localFolderUri.isBlank()) {
-            Settings.setStatus(ctx, "Not set up yet: fill in the form and choose a folder")
+            val msg = "Not set up yet: fill in the form and choose a folder"
+            Settings.setStatus(ctx, msg)
             return Result.failure()
         }
         return try {
-            Settings.setStatus(ctx, sync(s))
+            val r = sync(s)
+            val text = buildString {
+                append(if (r.stopped) "Stopped early: " else "Done: ")
+                append("${r.copied} file(s) backed up")
+                if (r.failed > 0) append(", ${r.failed} failed. Last error: ${r.lastError}")
+            }
+            Settings.setStatus(ctx, text)
+            if (r.copied > 0 || r.failed > 0 || r.stopped) notify(text)
             Result.success()
         } catch (e: Exception) {
-            Settings.setStatus(ctx, "Failed: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "Failed: ${e.message ?: e.javaClass.simpleName}"
+            Settings.setStatus(ctx, msg)
+            notify(msg)
             Result.retry()
         }
     }
 
-    private fun sync(s: Settings): String {
+    private fun sync(s: Settings): Summary {
         val root = DocumentFile.fromTreeUri(ctx, Uri.parse(s.localFolderUri))
             ?: throw IllegalStateException("can't open the phone folder, choose it again")
+        val verify = s.afterCopy != AfterCopy.KEEP
 
         val files = mutableListOf<Pair<DocumentFile, String>>()
         collect(root, "", files)
@@ -57,8 +81,8 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
                 val remote = if (base.isEmpty()) relWin else "$base\\$relWin"
                 try {
                     ensureRemoteDir(share, remote.substringBeforeLast('\\', ""))
-                    if (!upload(share, file, remote)) {
-                        throw IllegalStateException("size mismatch on ${file.name}")
+                    if (!upload(share, file, remote, verify)) {
+                        throw IllegalStateException("copy on the drive doesn't match ${file.name}")
                     }
                     when (s.afterCopy) {
                         AfterCopy.KEEP -> Unit
@@ -74,12 +98,7 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
                 }
             }
         }
-
-        val summary = if (isStopped) "Stopped early" else "Done"
-        return buildString {
-            append("$summary: $copied file(s) backed up")
-            if (failed > 0) append(", $failed failed. Last error: $lastError")
-        }
+        return Summary(copied, failed, lastError, isStopped)
     }
 
     /** Lists all files under [dir], skipping the "backed up" folder. */
@@ -103,14 +122,21 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
         }
     }
 
-    /** Uploads [src] to [remote]. Returns true when the copy on the drive is the same size. */
-    private fun upload(share: DiskShare, src: DocumentFile, remote: String): Boolean {
+    /**
+     * Uploads [src] to [remote]. Returns true when the copy on the drive is good.
+     * With [verify], the drive's copy is read back and its SHA-256 must match the phone file.
+     */
+    private fun upload(share: DiskShare, src: DocumentFile, remote: String, verify: Boolean): Boolean {
         val size = src.length()
         if (share.fileExists(remote) &&
             share.getFileInformation(remote).standardInformation.endOfFile == size
         ) {
-            return true // already backed up
+            if (!verify || remoteHash(share, remote).contentEquals(localHash(src))) {
+                return true // already backed up
+            }
         }
+
+        val digest = MessageDigest.getInstance("SHA-256")
         share.openFile(
             remote,
             EnumSet.of(AccessMask.GENERIC_WRITE),
@@ -121,14 +147,46 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
         ).use { remoteFile ->
             val input = ctx.contentResolver.openInputStream(src.uri)
                 ?: throw IllegalStateException("can't read ${src.name}")
-            input.use { inp ->
-                remoteFile.outputStream.use { out -> inp.copyTo(out, 256 * 1024) }
+            DigestInputStream(input, digest).use { din ->
+                remoteFile.outputStream.use { out -> din.copyTo(out, 256 * 1024) }
             }
         }
-        return share.getFileInformation(remote).standardInformation.endOfFile == size
+
+        if (share.getFileInformation(remote).standardInformation.endOfFile != size) return false
+        return !verify || remoteHash(share, remote).contentEquals(digest.digest())
     }
 
-    /** "Move" option: copies the file into "backed up/<same subfolders>" and removes the original. */
+    private fun remoteHash(share: DiskShare, remote: String): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        share.openFile(
+            remote,
+            EnumSet.of(AccessMask.GENERIC_READ),
+            null,
+            EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+            SMB2CreateDisposition.FILE_OPEN,
+            null
+        ).use { f ->
+            DigestInputStream(f.inputStream, md).use { din -> drain(din) }
+        }
+        return md.digest()
+    }
+
+    private fun localHash(src: DocumentFile): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        val input = ctx.contentResolver.openInputStream(src.uri)
+            ?: throw IllegalStateException("can't read ${src.name}")
+        DigestInputStream(input, md).use { din -> drain(din) }
+        return md.digest()
+    }
+
+    private fun drain(input: java.io.InputStream) {
+        val buf = ByteArray(256 * 1024)
+        while (input.read(buf) != -1) {
+            // reading is enough: DigestInputStream updates the hash as it goes
+        }
+    }
+
+    /** "Move" option: copies the file into "backed up/<same subfolders>", checks it, then removes the original. */
     private fun moveLocal(root: DocumentFile, src: DocumentFile, rel: String) {
         val segments = listOf(BACKUP_FOLDER) + rel.split('/').dropLast(1)
         var dir = root
@@ -144,12 +202,40 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
 
         val resolver = ctx.contentResolver
         val input = resolver.openInputStream(src.uri) ?: throw IllegalStateException("can't read $name")
-        input.use { inp ->
-            val out = resolver.openOutputStream(dest.uri, "wt")
-                ?: throw IllegalStateException("can't write $name to '$BACKUP_FOLDER'")
-            out.use { inp.copyTo(it) }
+        val out = resolver.openOutputStream(dest.uri, "wt")
+            ?: throw IllegalStateException("can't write $name to '$BACKUP_FOLDER'")
+        val md = MessageDigest.getInstance("SHA-256")
+        out.use { o -> DigestInputStream(input, md).use { din -> din.copyTo(o) } }
+
+        if (dest.length() != src.length() || !localHash(dest).contentEquals(md.digest())) {
+            throw IllegalStateException("local copy of $name doesn't match the original")
         }
-        if (dest.length() != src.length()) throw IllegalStateException("local copy size mismatch on $name")
         if (!src.delete()) throw IllegalStateException("couldn't remove original $name after moving")
+    }
+
+    private fun notify(text: String) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Backup results", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return // the user hasn't allowed notifications
+        }
+        val n = NotificationCompat.Builder(ctx, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Phone to Drive")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(ctx).notify(NOTIFY_ID, n)
+    }
+
+    private companion object {
+        const val CHANNEL_ID = "backup_results"
+        const val NOTIFY_ID = 1
     }
 }

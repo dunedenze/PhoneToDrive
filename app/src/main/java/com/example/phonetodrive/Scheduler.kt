@@ -8,27 +8,45 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 
 /** Schedules [SyncWorker] with WorkManager. Runs only on unmetered (Wi-Fi) networks. */
 object Scheduler {
-    private const val PERIODIC = "phone_to_drive_periodic"
+    private const val DAILY = "phone_to_drive_daily"
     private const val NOW = "phone_to_drive_now"
 
     private fun constraints(): Constraints =
         Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
 
-    /** Applies the interval from [s]. An interval of 0 turns scheduled runs off. */
+    /** Parses "HH:mm" (e.g. "02:00"). Returns null for blank or invalid text. */
+    fun parseTime(text: String): LocalTime? =
+        runCatching { LocalTime.parse(text.trim()) }.getOrNull()
+
+    /** Time from [now] until the next occurrence of [time]: later today, or tomorrow if it has passed. */
+    fun delayUntil(time: LocalTime, now: ZonedDateTime): Duration {
+        var next = now.toLocalDate().atTime(time).atZone(now.zone)
+        if (!next.isAfter(now)) next = next.plusDays(1)
+        return Duration.between(now, next)
+    }
+
+    /** Applies the daily time from [s]. A blank time turns scheduled runs off. */
     fun apply(ctx: Context, s: Settings) {
         val wm = WorkManager.getInstance(ctx)
-        if (s.intervalHours <= 0) {
-            wm.cancelUniqueWork(PERIODIC)
+        val time = parseTime(s.dailyTime)
+        if (time == null) {
+            wm.cancelUniqueWork(DAILY)
             return
         }
-        val request = PeriodicWorkRequestBuilder<SyncWorker>(s.intervalHours, TimeUnit.HOURS)
+        val delay = delayUntil(time, ZonedDateTime.now())
+        val request = PeriodicWorkRequestBuilder<SyncWorker>(24, TimeUnit.HOURS)
+            .setInitialDelay(delay.toMillis(), TimeUnit.MILLISECONDS)
             .setConstraints(constraints())
             .build()
-        wm.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, request)
+        wm.enqueueUniquePeriodicWork(DAILY, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     fun runNow(ctx: Context) {

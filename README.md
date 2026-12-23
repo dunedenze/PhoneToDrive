@@ -12,8 +12,9 @@ An Android app that backs up a folder on your phone to a USB drive plugged into 
   - **Keep it** on the phone (default, nothing is removed),
   - **Delete it** from the phone, or
   - **Move it** into a `backed up` folder inside the chosen folder.
-- Deletes or moves a file only after confirming the copy on the drive is the same size as the original.
-- Runs on a schedule (every N hours) using Android WorkManager, only on Wi-Fi (unmetered networks). A **Run now** button starts a backup immediately.
+- Before deleting or moving a file, checks that the copy on the drive is identical: the drive's copy is read back and its SHA-256 checksum must match the phone file's.
+- Runs every day at a time you choose (for example 02:00), using Android WorkManager and only on Wi-Fi (unmetered networks). A **Run now** button starts a backup immediately.
+- Sends a notification when a run copies files or fails. Runs with nothing new stay quiet.
 - Shows the result of the last run, including any errors.
 
 It is one-way only: phone to drive. Nothing is copied back to the phone.
@@ -27,14 +28,15 @@ It is one-way only: phone to drive. Nothing is copied back to the phone.
    - **Folder on the drive** (optional): for example `Phone`.
 3. Tap **Choose folder** and pick the phone folder to back up, for example `DCIM/Camera`.
 4. Pick what happens after a file is backed up.
-5. Set **Run every** to the number of hours between runs, or `0` to run only with **Run now**.
+5. Set **Run every day at** to a 24-hour time such as `02:00`, or leave it blank to run only with **Run now**. Allow notifications when Android asks, so you see the results.
 6. Tap **Save and schedule**. Tap **Run now** once to test it.
 
 ## Notes and limitations
 
 - Android may delay scheduled runs to save battery. Some phone makers (Xiaomi, Samsung, Huawei) stop background apps more aggressively. If scheduled runs don't happen, exclude the app from battery optimisation.
 - The router password is stored on the phone in plain text (SharedPreferences). That is fine for a home network, but be aware of it.
-- The size check is a quick check, not a checksum. A file that is edited but keeps the same size will be skipped.
+- Files that are already on the drive with the same size are skipped on the first check. When the phone copy is going to be deleted or moved, the checksum is compared too, so a changed file is copied again before anything is removed.
+- Reading the file back for the checksum uses extra Wi-Fi traffic. "Keep" runs skip this check.
 - The app copies only files, not empty folders.
 - **Find drive** asks the router for its share list (a Windows file-sharing call written into the app). That part has been checked only with unit tests, not against a real router. If it lists nothing, the app also tries common drive names, and you can always type the share name by hand.
 
@@ -68,6 +70,7 @@ All released versions are listed here. The newest is at the top. You can also se
 
 | Version | Date | Download | Notes |
 |---|---|---|---|
+| 1.2 | 2026-12-23 | [PhoneToDrive-v1.2.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.2/PhoneToDrive-v1.2.apk) | Daily run at a set time (replaces the hours interval). Notifications after runs. SHA-256 check before delete or move. |
 | 1.1 | 2026-12-23 | [PhoneToDrive-v1.1.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.1/PhoneToDrive-v1.1.apk) | Adds **Find drive**: fills in the router address, logs in without a password when the router allows it, and lists the drives. |
 | 1.0 | 2026-12-23 | [PhoneToDrive-v1.0.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.0/PhoneToDrive-v1.0.apk) | First release. Debug build, for sideloading. |
 
