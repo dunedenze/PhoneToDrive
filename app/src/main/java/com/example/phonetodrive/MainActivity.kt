@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -19,6 +20,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 
 class MainActivity : ComponentActivity() {
 
@@ -31,6 +34,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var timeField: EditText
     private lateinit var folderLabel: TextView
     private lateinit var statusView: TextView
+    private lateinit var progressView: TextView
+    private lateinit var historyView: TextView
     private lateinit var modeGroup: RadioGroup
     private var folderUri = ""
 
@@ -47,12 +52,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val s = Settings.load(this)
+        folderUri = s.localFolderUri
         if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) // so run results can show as notifications
         }
-        folderUri = s.localFolderUri
 
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -71,6 +76,7 @@ class MainActivity : ComponentActivity() {
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
         )
         remoteField = root.addField("Folder on the drive (optional, e.g. Phone)", s.remoteFolder)
+        root.addButton("Test connection") { testConnection() }
 
         root.addText("Phone folder to back up", bold = true)
         folderLabel = root.addText(folderText())
@@ -103,16 +109,59 @@ class MainActivity : ComponentActivity() {
         root.addButton("Run now") {
             if (save() == null) return@addButton
             Scheduler.runNow(this)
-            statusView.text = "Started. Check the status in a minute."
+            statusView.text = "Started. Progress appears below."
         }
+
+        root.addText("Progress", bold = true)
+        progressView = root.addText("")
 
         root.addText("Last run", bold = true)
         statusView = root.addText(Settings.lastStatus(this))
+
+        root.addText("Run history (newest first)", bold = true)
+        historyView = root.addText(historyText())
+
+        // Shows live progress of any running backup.
+        WorkManager.getInstance(this).getWorkInfosByTagLiveData(Scheduler.SYNC_TAG).observe(this) { infos ->
+            val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+            progressView.text = if (running == null) {
+                "Not running."
+            } else {
+                val p = running.progress
+                "Backed up ${p.getInt("done", 0)} of ${p.getInt("total", 0)}. Now: ${p.getString("current") ?: ""}"
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (::statusView.isInitialized) statusView.text = Settings.lastStatus(this)
+        if (::statusView.isInitialized) {
+            statusView.text = Settings.lastStatus(this)
+            historyView.text = historyText()
+        }
+    }
+
+    private fun historyText(): String =
+        Settings.history(this).ifEmpty { listOf("No runs yet") }.joinToString("\n")
+
+    /** Checks the router, login, and share without copying anything. */
+    private fun testConnection() {
+        val host = hostField.text.toString().trim()
+        val share = shareField.text.toString().trim()
+        val user = userField.text.toString().trim()
+        val pass = passField.text.toString()
+        val remote = remoteField.text.toString().trim()
+        if (host.isEmpty() || share.isEmpty()) {
+            statusView.text = "Fill in the router address and share name first."
+            return
+        }
+        statusView.text = "Testing the connection…"
+        Thread {
+            val result = runCatching { Smb.testShare(host, share, user, pass, remote) }
+            runOnUiThread {
+                statusView.text = result.getOrElse { "Test failed: ${it.message ?: it.javaClass.simpleName}" }
+            }
+        }.start()
     }
 
     /** Fills in the router address from the Wi-Fi connection, then looks for drives on it. */
@@ -156,6 +205,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The router's address on the current Wi-Fi network, or null if there isn't one. */
+    @Suppress("DEPRECATION")
     private fun gatewayIp(): String? {
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val gw = wifi.dhcpInfo?.gateway ?: return null
@@ -174,7 +224,7 @@ class MainActivity : ComponentActivity() {
             statusView.text = "The daily time must look like 02:00 (24-hour clock), or be left blank."
             return null
         }
-        val mode =(modeGroup.findViewById<RadioButton>(modeGroup.checkedRadioButtonId)?.tag as? String)
+        val mode = (modeGroup.findViewById<RadioButton>(modeGroup.checkedRadioButtonId)?.tag as? String)
             ?.let { AfterCopy.valueOf(it) } ?: AfterCopy.KEEP
         val s = Settings(
             host = hostField.text.toString().trim(),

@@ -1,6 +1,8 @@
 package com.example.phonetodrive
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
 
@@ -25,7 +27,8 @@ data class Settings(
             .putString("host", host)
             .putString("share", share)
             .putString("user", user)
-            .putString("password", password)
+            .putString("passwordEnc", if (password.isEmpty()) "" else SecureStore.encrypt(password))
+            .remove("password") // plain-text copy from older versions
             .putString("remoteFolder", remoteFolder)
             .putString("localFolderUri", localFolderUri)
             .putString("afterCopy", afterCopy.name)
@@ -34,29 +37,54 @@ data class Settings(
     }
 
     companion object {
+        private const val HISTORY_LIMIT = 10
+
         private fun prefs(ctx: Context) =
             ctx.getSharedPreferences("phone_to_drive", Context.MODE_PRIVATE)
 
         fun load(ctx: Context): Settings {
             val p = prefs(ctx)
-            return Settings(
+            val enc = p.getString("passwordEnc", "") ?: ""
+            val password = if (enc.isNotEmpty()) {
+                runCatching { SecureStore.decrypt(enc) }.getOrDefault("")
+            } else {
+                p.getString("password", "") ?: ""
+            }
+            val s = Settings(
                 host = p.getString("host", "") ?: "",
                 share = p.getString("share", "") ?: "",
                 user = p.getString("user", "") ?: "",
-                password = p.getString("password", "") ?: "",
+                password = password,
                 remoteFolder = p.getString("remoteFolder", "") ?: "",
                 localFolderUri = p.getString("localFolderUri", "") ?: "",
                 afterCopy = AfterCopy.valueOf(p.getString("afterCopy", AfterCopy.KEEP.name) ?: AfterCopy.KEEP.name),
                 dailyTime = p.getString("dailyTime", "02:00") ?: "02:00",
             )
+            // Move an older plain-text password into encrypted storage.
+            if (p.contains("password")) s.save(ctx)
+            return s
         }
 
-        fun setStatus(ctx: Context, text: String) {
+        /** Adds a line to the run history, keeping the newest [HISTORY_LIMIT] entries. */
+        fun addRun(ctx: Context, text: String) {
+            val p = prefs(ctx)
+            val old = JSONArray(p.getString("history", "[]") ?: "[]")
+            val updated = JSONArray()
             val stamp = DateFormat.getDateTimeInstance().format(Date())
-            prefs(ctx).edit().putString("lastStatus", "$stamp: $text").apply()
+            updated.put(JSONObject().put("t", stamp).put("s", text))
+            for (i in 0 until minOf(old.length(), HISTORY_LIMIT - 1)) updated.put(old.get(i))
+            p.edit().putString("history", updated.toString()).apply()
         }
 
-        fun lastStatus(ctx: Context): String =
-            prefs(ctx).getString("lastStatus", "No runs yet") ?: "No runs yet"
+        /** Past runs, newest first, as "time: result". */
+        fun history(ctx: Context): List<String> {
+            val arr = JSONArray(prefs(ctx).getString("history", "[]") ?: "[]")
+            return (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                "${o.getString("t")}: ${o.getString("s")}"
+            }
+        }
+
+        fun lastStatus(ctx: Context): String = history(ctx).firstOrNull() ?: "No runs yet"
     }
 }

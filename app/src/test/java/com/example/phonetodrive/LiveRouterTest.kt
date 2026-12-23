@@ -25,5 +25,9 @@ class LiveRouterTest {
             share.list("").map { it.fileName }
         }
         assertTrue("FOTOS should be readable", listing.isNotEmpty())
+
+        val test = Smb.testShare(host, "(usb2_sdb1)FOTOS", "", "", "Phone")
+        println("LIVE test connection: $test")
+        assertTrue(test.startsWith("Connected"))
     }
 }

@@ -13,12 +13,14 @@ import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.share.DiskShare
+import java.io.InputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.EnumSet
@@ -37,7 +39,7 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
         val s = Settings.load(ctx)
         if (s.host.isBlank() || s.share.isBlank() || s.localFolderUri.isBlank()) {
             val msg = "Not set up yet: fill in the form and choose a folder"
-            Settings.setStatus(ctx, msg)
+            Settings.addRun(ctx, msg)
             return Result.failure()
         }
         return try {
@@ -47,12 +49,12 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
                 append("${r.copied} file(s) backed up")
                 if (r.failed > 0) append(", ${r.failed} failed. Last error: ${r.lastError}")
             }
-            Settings.setStatus(ctx, text)
+            Settings.addRun(ctx, text)
             if (r.copied > 0 || r.failed > 0 || r.stopped) notify(text)
             Result.success()
         } catch (e: Exception) {
             val msg = "Failed: ${e.message ?: e.javaClass.simpleName}"
-            Settings.setStatus(ctx, msg)
+            Settings.addRun(ctx, msg)
             notify(msg)
             Result.retry()
         }
@@ -77,6 +79,10 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
 
             for ((file, rel) in files) {
                 if (isStopped) break
+                // Progress shown in the app while the run is going.
+                setProgressAsync(
+                    workDataOf("done" to copied, "total" to files.size, "current" to (file.name ?: ""))
+                )
                 val relWin = rel.replace('/', '\\')
                 val remote = if (base.isEmpty()) relWin else "$base\\$relWin"
                 try {
@@ -172,14 +178,14 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
     }
 
     private fun localHash(src: DocumentFile): ByteArray {
-        val md = MessageDigest.getInstance("SHA-256")
         val input = ctx.contentResolver.openInputStream(src.uri)
             ?: throw IllegalStateException("can't read ${src.name}")
+        val md = MessageDigest.getInstance("SHA-256")
         DigestInputStream(input, md).use { din -> drain(din) }
         return md.digest()
     }
 
-    private fun drain(input: java.io.InputStream) {
+    private fun drain(input: InputStream) {
         val buf = ByteArray(256 * 1024)
         while (input.read(buf) != -1) {
             // reading is enough: DigestInputStream updates the hash as it goes

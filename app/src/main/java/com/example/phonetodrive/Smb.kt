@@ -66,6 +66,22 @@ object Smb {
             (listed + probed).distinct()
         }
 
+    /**
+     * Checks the login and the share without writing anything. Returns a message for the
+     * user. Throws if the router can't be reached or the login fails.
+     */
+    fun testShare(host: String, share: String, user: String, password: String, remoteFolder: String): String =
+        withSession(host, user, password) { session ->
+            val disk = session.connectShare(share) as? DiskShare
+                ?: return@withSession "\"$share\" is not a drive share."
+            val base = remoteFolder.trim().trim('/', '\\').replace('/', '\\')
+            if (base.isNotEmpty() && !disk.folderExists(base)) {
+                "Connected to \"$share\". The folder \"$base\" will be created on the first run."
+            } else {
+                "Connected to \"$share\". The router and drive are ready."
+            }
+        }
+
     private fun listViaRpc(host: String, session: Session): List<RpcShareList.ShareEntry> {
         val ipc = session.connectShare("IPC\$") as PipeShare
         val pipe = ipc.open(

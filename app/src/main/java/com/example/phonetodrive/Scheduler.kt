@@ -19,6 +19,9 @@ object Scheduler {
     private const val DAILY = "phone_to_drive_daily"
     private const val NOW = "phone_to_drive_now"
 
+    /** Tag on every backup job, so the app can watch their progress. */
+    const val SYNC_TAG = "phone_to_drive_sync"
+
     private fun constraints(): Constraints =
         Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
 
@@ -45,6 +48,7 @@ object Scheduler {
         val request = PeriodicWorkRequestBuilder<SyncWorker>(24, TimeUnit.HOURS)
             .setInitialDelay(delay.toMillis(), TimeUnit.MILLISECONDS)
             .setConstraints(constraints())
+            .addTag(SYNC_TAG)
             .build()
         wm.enqueueUniquePeriodicWork(DAILY, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
@@ -52,6 +56,7 @@ object Scheduler {
     fun runNow(ctx: Context) {
         val request = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(constraints())
+            .addTag(SYNC_TAG)
             .build()
         WorkManager.getInstance(ctx).enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, request)
     }

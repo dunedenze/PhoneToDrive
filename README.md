@@ -15,7 +15,9 @@ An Android app that backs up a folder on your phone to a USB drive plugged into 
 - Before deleting or moving a file, checks that the copy on the drive is identical: the drive's copy is read back and its SHA-256 checksum must match the phone file's.
 - Runs every day at a time you choose (for example 02:00), using Android WorkManager and only on Wi-Fi (unmetered networks). A **Run now** button starts a backup immediately.
 - Sends a notification when a run copies files or fails. Runs with nothing new stay quiet.
-- Shows the result of the last run, including any errors.
+- Shows live progress while a run is going, the result of the last run, and a history of the last 10 runs, including any errors.
+- **Test connection** checks the router, login, and share without copying anything.
+- The router password is encrypted with the phone's Android Keystore.
 
 It is one-way only: phone to drive. Nothing is copied back to the phone.
 
@@ -70,6 +72,7 @@ All released versions are listed here. The newest is at the top. You can also se
 
 | Version | Date | Download | Notes |
 |---|---|---|---|
+| 1.4 | 2026-12-23 | [PhoneToDrive-v1.4.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.4/PhoneToDrive-v1.4.apk) | Run history, live progress, encrypted password, and a **Test connection** button. |
 | 1.3 | 2026-12-23 | [PhoneToDrive-v1.3.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.3/PhoneToDrive-v1.3.apk) | Fixes **Find drive** on Zyxel and similar routers: the share list now loads. |
 | 1.2 | 2026-12-23 | [PhoneToDrive-v1.2.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.2/PhoneToDrive-v1.2.apk) | Daily run at a set time (replaces the hours interval). Notifications after runs. SHA-256 check before delete or move. |
 | 1.1 | 2026-12-23 | [PhoneToDrive-v1.1.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.1/PhoneToDrive-v1.1.apk) | Adds **Find drive**: fills in the router address, logs in without a password when the router allows it, and lists the drives. |
