@@ -53,6 +53,18 @@ object Scheduler {
         wm.enqueueUniquePeriodicWork(DAILY, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
+    /**
+     * Stops the backup that is running. It stops after the file in progress, so a file is
+     * never left half-copied or half-moved. The daily schedule is put back afterwards.
+     */
+    fun stop(ctx: Context, runningId: java.util.UUID?) {
+        val wm = WorkManager.getInstance(ctx)
+        wm.cancelUniqueWork(NOW)
+        if (runningId != null) wm.cancelWorkById(runningId)
+        // Cancelling a daily run also removes the daily schedule, so set it up again.
+        apply(ctx, Settings.load(ctx))
+    }
+
     fun runNow(ctx: Context) {
         val request = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(constraints())

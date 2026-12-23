@@ -111,7 +111,9 @@ class MainActivity : FragmentActivity() {
         b.chooseFolderButton.setOnClickListener { pickFolder.launch(null) }
         b.findDriveButton.setOnClickListener { findDrive() }
         b.testButton.setOnClickListener { testConnection() }
-        b.backupNowButton.setOnClickListener { backUpNow() }
+        b.backupNowButton.setOnClickListener {
+            if (running != null) stopBackup() else backUpNow()
+        }
 
         // Live progress of any running backup.
         WorkManager.getInstance(this).getWorkInfosByTagLiveData(Scheduler.SYNC_TAG).observe(this) { infos ->
@@ -230,6 +232,12 @@ class MainActivity : FragmentActivity() {
         Snackbar.make(b.root, "Backup started.", Snackbar.LENGTH_SHORT).show()
     }
 
+    /** Stops after the file in progress. Nothing is left half-copied. */
+    private fun stopBackup() {
+        Scheduler.stop(this, running?.id)
+        Snackbar.make(b.root, "Stopping after the file in progress…", Snackbar.LENGTH_LONG).show()
+    }
+
     // ---- network actions ------------------------------------------------
 
     /** Checks the router, login, and share without copying anything. */
@@ -346,8 +354,8 @@ class MainActivity : FragmentActivity() {
                 b.progressBar.max = total
                 b.progressBar.setProgressCompat(done, true)
             }
-            b.backupNowButton.isEnabled = false
-            b.backupNowButton.text = "Backing up…"
+            b.backupNowButton.isEnabled = true
+            b.backupNowButton.text = "Stop"
             return
         }
 
