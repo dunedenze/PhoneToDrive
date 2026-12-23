@@ -10,8 +10,6 @@ import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
-import com.hierynomus.smbj.SMBClient
-import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import java.util.EnumSet
 
@@ -49,35 +47,30 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
         var failed = 0
         var lastError = ""
 
-        SMBClient().use { client ->
-            client.connect(s.host).use { conn ->
-                val session = conn.authenticate(
-                    AuthenticationContext(s.user, s.password.toCharArray(), null)
-                )
-                val share = session.connectShare(s.share) as DiskShare
-                if (base.isNotEmpty()) ensureRemoteDir(share, base)
+        Smb.withSession(s.host, s.user, s.password) { session ->
+            val share = session.connectShare(s.share) as DiskShare
+            if (base.isNotEmpty()) ensureRemoteDir(share, base)
 
-                for ((file, rel) in files) {
-                    if (isStopped) break
-                    val relWin = rel.replace('/', '\\')
-                    val remote = if (base.isEmpty()) relWin else "$base\\$relWin"
-                    try {
-                        ensureRemoteDir(share, remote.substringBeforeLast('\\', ""))
-                        if (!upload(share, file, remote)) {
-                            throw IllegalStateException("size mismatch on ${file.name}")
-                        }
-                        when (s.afterCopy) {
-                            AfterCopy.KEEP -> Unit
-                            AfterCopy.DELETE -> if (!file.delete()) {
-                                throw IllegalStateException("couldn't delete ${file.name}")
-                            }
-                            AfterCopy.MOVE -> moveLocal(root, file, rel)
-                        }
-                        copied++
-                    } catch (e: Exception) {
-                        failed++
-                        lastError = "${file.name}: ${e.message ?: e.javaClass.simpleName}"
+            for ((file, rel) in files) {
+                if (isStopped) break
+                val relWin = rel.replace('/', '\\')
+                val remote = if (base.isEmpty()) relWin else "$base\\$relWin"
+                try {
+                    ensureRemoteDir(share, remote.substringBeforeLast('\\', ""))
+                    if (!upload(share, file, remote)) {
+                        throw IllegalStateException("size mismatch on ${file.name}")
                     }
+                    when (s.afterCopy) {
+                        AfterCopy.KEEP -> Unit
+                        AfterCopy.DELETE -> if (!file.delete()) {
+                            throw IllegalStateException("couldn't delete ${file.name}")
+                        }
+                        AfterCopy.MOVE -> moveLocal(root, file, rel)
+                    }
+                    copied++
+                } catch (e: Exception) {
+                    failed++
+                    lastError = "${file.name}: ${e.message ?: e.javaClass.simpleName}"
                 }
             }
         }

@@ -37,4 +37,6 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.hierynomus:smbj:0.13.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

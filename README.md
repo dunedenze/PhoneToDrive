@@ -6,6 +6,7 @@ An Android app that backs up a folder on your phone to a USB drive plugged into 
 
 - Copies every file in a folder you choose on the phone (including subfolders) to a network share on your router.
 - Works with a USB drive plugged into a router that shares it over SMB (Samba). Most routers with a USB port can do this.
+- **Find drive** fills in the router address from the Wi-Fi connection, tries to log in without a password, and lists the drives it finds.
 - Skips files that are already on the drive with the same size, so repeat runs are quick.
 - After each file is safely copied, it can:
   - **Keep it** on the phone (default, nothing is removed),
@@ -20,10 +21,9 @@ It is one-way only: phone to drive. Nothing is copied back to the phone.
 ## Setup
 
 1. Install the APK (see [Downloads](#downloads)). Allow installs from the app you opened it with.
-2. Open the app and fill in:
-   - **Router address**: usually `192.168.1.1`.
-   - **Share name**: the name the router gives the USB drive.
-   - **Username and password**: the login for that share. Some routers need file sharing (Samba) turned on in their settings first.
+2. Connect the phone to your home Wi-Fi, open the app, and tap **Find drive**. The app fills in the router address, tries to log in without a password, and lists the drives it finds. Tap the drive you want.
+   - If the router asks for a login, type the **username and password** first, then tap **Find drive** again. Some routers need file sharing (Samba) turned on in their settings.
+   - If no drives are listed, type the **share name** by hand. The router's USB settings show it.
    - **Folder on the drive** (optional): for example `Phone`.
 3. Tap **Choose folder** and pick the phone folder to back up, for example `DCIM/Camera`.
 4. Pick what happens after a file is backed up.
@@ -36,6 +36,7 @@ It is one-way only: phone to drive. Nothing is copied back to the phone.
 - The router password is stored on the phone in plain text (SharedPreferences). That is fine for a home network, but be aware of it.
 - The size check is a quick check, not a checksum. A file that is edited but keeps the same size will be skipped.
 - The app copies only files, not empty folders.
+- **Find drive** asks the router for its share list (a Windows file-sharing call written into the app). That part has been checked only with unit tests, not against a real router. If it lists nothing, the app also tries common drive names, and you can always type the share name by hand.
 
 ## Building from source
 
@@ -55,6 +56,8 @@ app/src/main/java/com/example/phonetodrive/
   Settings.kt       saved settings and the last-run status
   Scheduler.kt      WorkManager schedule (periodic and Run now)
   SyncWorker.kt     the copy job: SMB upload, then keep / delete / move
+  Smb.kt            logging in to the router, and finding its drives
+  RpcShareList.kt   asks the router for its share list (SMB/RPC)
 ```
 
 Libraries: [smbj](https://github.com/hierynomus/smbj) for SMB, AndroidX WorkManager and DocumentFile.
@@ -65,6 +68,7 @@ All released versions are listed here. The newest is at the top. You can also se
 
 | Version | Date | Download | Notes |
 |---|---|---|---|
+| 1.1 | 2026-12-23 | [PhoneToDrive-v1.1.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.1/PhoneToDrive-v1.1.apk) | Adds **Find drive**: fills in the router address, logs in without a password when the router allows it, and lists the drives. |
 | 1.0 | 2026-12-23 | [PhoneToDrive-v1.0.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.0/PhoneToDrive-v1.0.apk) | First release. Debug build, for sideloading. |
 
 To install: download the APK on your Android phone, open it, and allow installs from that source when Android asks.

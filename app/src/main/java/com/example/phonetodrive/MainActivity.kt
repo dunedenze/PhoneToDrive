@@ -1,7 +1,10 @@
 package com.example.phonetodrive
 
+import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -48,11 +51,16 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(ScrollView(this).apply { addView(root) })
 
-        root.addText("USB drive on the router (SMB)", bold = true)
-        hostField = root.addField("Router address (e.g. 192.168.1.1)", s.host)
+        root.addText("USB drive on the router", bold = true)
+        hostField = root.addField("Router address (filled in by Find drive, or type e.g. 192.168.1.1)", s.host)
         shareField = root.addField("Share name of the USB drive", s.share)
-        userField = root.addField("Username", s.user)
-        passField = root.addField("Password", s.password, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        root.addButton("Find drive") { findDrive() }
+        userField = root.addField("Username (leave blank if the router doesn't ask for one)", s.user)
+        passField = root.addField(
+            "Password (leave blank if the router doesn't ask for one)",
+            s.password,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+        )
         remoteField = root.addField("Folder on the drive (optional, e.g. Phone)", s.remoteFolder)
 
         root.addText("Phone folder to back up", bold = true)
@@ -98,6 +106,54 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (::statusView.isInitialized) statusView.text = Settings.lastStatus(this)
+    }
+
+    /** Fills in the router address from the Wi-Fi connection, then looks for drives on it. */
+    private fun findDrive() {
+        val gateway = gatewayIp()
+        if (gateway == null) {
+            statusView.text = "Can't see your Wi-Fi router. Connect this phone to your home Wi-Fi and try again."
+            return
+        }
+        hostField.setText(gateway)
+        val user = userField.text.toString().trim()
+        val pass = passField.text.toString()
+        statusView.text = "Looking for drives on $gateway…"
+
+        Thread {
+            val result = runCatching { Smb.findShares(gateway, user, pass) }
+            runOnUiThread {
+                result.onSuccess { shares ->
+                    if (shares.isEmpty()) {
+                        statusView.text = "Connected to the router, but found no drives. Type the share name in by hand."
+                    } else {
+                        showShareChooser(shares)
+                    }
+                }.onFailure { e ->
+                    statusView.text = "Couldn't connect to $gateway (${e.message ?: e.javaClass.simpleName}). " +
+                        "If the router asks for a login, type the username and password, then tap Find drive again."
+                }
+            }
+        }.start()
+    }
+
+    private fun showShareChooser(shares: List<String>) {
+        AlertDialog.Builder(this)
+            .setTitle("Choose the drive")
+            .setItems(shares.toTypedArray()) { _, i ->
+                shareField.setText(shares[i])
+                statusView.text = "Drive set to \"${shares[i]}\". Tap Save and schedule."
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** The router's address on the current Wi-Fi network, or null if there isn't one. */
+    private fun gatewayIp(): String? {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val gw = wifi.dhcpInfo?.gateway ?: return null
+        if (gw == 0) return null
+        return "${gw and 0xff}.${(gw shr 8) and 0xff}.${(gw shr 16) and 0xff}.${(gw shr 24) and 0xff}"
     }
 
     private fun folderText(): String =
