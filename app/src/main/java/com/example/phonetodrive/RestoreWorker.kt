@@ -20,6 +20,9 @@ class RestoreWorker(private val ctx: Context, params: WorkerParameters) : Worker
 
     override fun doWork(): Result {
         val settings = Settings.load(ctx)
+        if (settings.passwordUnreadable) {
+            return fail("the saved router password can't be read. Type it in again on the main screen.")
+        }
         val remote = inputData.getString(Scheduler.KEY_REMOTE) ?: ""
         val localUri = inputData.getString(Scheduler.KEY_LOCAL) ?: ""
         val dest = DocumentFile.fromTreeUri(ctx, Uri.parse(localUri))

@@ -17,24 +17,29 @@ data class FolderJob(
     /** Folder on the drive, e.g. "Phone". Blank means the top of the share. */
     val remoteFolder: String = "",
     val afterCopy: AfterCopy = AfterCopy.KEEP,
-    /** Daily run time "HH:mm". Blank means only "Back up now" runs this folder. */
-    val dailyTime: String = "",
+    /** When it runs on its own: one of [Schedules] OFF, DAILY, WEEKLY or MONTHLY. */
+    val schedule: String = Schedules.OFF,
+    /** Run time "HH:mm" for scheduled runs. */
+    val time: String = "",
+    /** For WEEKLY: days of the week, 1 = Monday to 7 = Sunday. */
+    val days: Set<Int> = emptySet(),
+    /** For MONTHLY: day of the month, 1 to 31. Shorter months use their last day. */
+    val monthDay: Int = 1,
     /** Groups to include: PHOTOS, VIDEOS, AUDIO, DOCUMENTS, OTHER. Empty means all files. */
     val types: Set<String> = emptySet(),
     /** Skip files larger than this many MB. 0 means no limit. */
     val maxMb: Long = 0,
     val enabled: Boolean = true,
 ) {
-    /** A short description for the folder list, e.g. "Keep · daily 02:00 · photos". */
+    /** A short description for the folder list, e.g. "Keep after copy · Every day at 02:00 · photos". */
     fun summary(): String {
         val after = when (afterCopy) {
             AfterCopy.KEEP -> "Keep"
             AfterCopy.MOVE -> "Move"
             AfterCopy.DELETE -> "Delete"
         }
-        val schedule = if (dailyTime.isEmpty()) "Manual" else "Daily $dailyTime"
         val kinds = if (types.isEmpty()) "all files" else types.joinToString(", ") { Filters.label(it) }
-        return "$after after copy · $schedule · $kinds"
+        return "$after after copy · ${Schedules.describe(this)} · $kinds"
     }
 }
 
@@ -119,7 +124,8 @@ object Folders {
                 remoteFolder = p.getString("remoteFolder", "") ?: "",
                 afterCopy = runCatching { AfterCopy.valueOf(p.getString("afterCopy", "KEEP") ?: "KEEP") }
                     .getOrDefault(AfterCopy.KEEP),
-                dailyTime = p.getString("dailyTime", "") ?: "",
+                schedule = if (p.getString("dailyTime", "").isNullOrEmpty()) Schedules.OFF else Schedules.DAILY,
+                time = p.getString("dailyTime", "") ?: "",
             )
         )
         saveAll(ctx, jobs)
@@ -130,7 +136,10 @@ object Folders {
         .put("localUri", j.localUri)
         .put("remoteFolder", j.remoteFolder)
         .put("afterCopy", j.afterCopy.name)
-        .put("dailyTime", j.dailyTime)
+        .put("schedule", j.schedule)
+        .put("time", j.time)
+        .put("days", JSONArray(j.days.toList()))
+        .put("monthDay", j.monthDay)
         .put("types", JSONArray(j.types.toList()))
         .put("maxMb", j.maxMb)
         .put("enabled", j.enabled)
@@ -142,7 +151,14 @@ object Folders {
             localUri = o.getString("localUri"),
             remoteFolder = o.optString("remoteFolder", ""),
             afterCopy = runCatching { AfterCopy.valueOf(o.optString("afterCopy", "KEEP")) }.getOrDefault(AfterCopy.KEEP),
-            dailyTime = o.optString("dailyTime", ""),
+            schedule = o.optString("schedule", "").ifEmpty {
+                // Folders saved before schedules had only a daily time.
+                if (o.optString("dailyTime", "").isNotEmpty()) Schedules.DAILY else Schedules.OFF
+            },
+            time = o.optString("time", "").ifEmpty { o.optString("dailyTime", "") },
+            days = o.optJSONArray("days")?.let { arr -> (0 until arr.length()).map { arr.getInt(it) }.toSet() }
+                ?: emptySet(),
+            monthDay = o.optInt("monthDay", 1),
             types = (0 until types.length()).map { types.getString(it) }.toSet(),
             maxMb = o.optLong("maxMb", 0L),
             enabled = o.optBoolean("enabled", true),

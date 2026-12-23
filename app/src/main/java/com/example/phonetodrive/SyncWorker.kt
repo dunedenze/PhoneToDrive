@@ -80,14 +80,27 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
 
     private fun runBackup(): Result {
         val settings = Settings.load(ctx)
+        if (settings.passwordUnreadable) {
+            // Don't try to log in with an empty password: repeated bad logins can lock the account.
+            val msg = "Failed: the saved router password can't be read. Type it in again on the main screen."
+            Settings.addRun(ctx, msg)
+            notify(msg)
+            return Result.failure()
+        }
         if (!settings.configured) {
             Settings.addRun(ctx, "Not set up yet: find the drive first")
             return Result.failure()
         }
         val only = inputData.getString(Scheduler.KEY_FOLDER)
-        val jobs = Folders.load(ctx).filter { it.enabled && it.localUri.isNotEmpty() && (only == null || it.id == only) }
+        val today = java.time.LocalDate.now()
+        val jobs = Folders.load(ctx).filter {
+            it.enabled && it.localUri.isNotEmpty() && (only == null || it.id == only) &&
+                // A scheduled run only backs up folders that are due today.
+                (only == null || Schedules.isDue(it, today))
+        }
         if (jobs.isEmpty()) {
-            Settings.addRun(ctx, "No folders to back up")
+            // A scheduled run on a day that is not one of its days is normal: say nothing.
+            if (only == null) Settings.addRun(ctx, "No folders to back up")
             return Result.success()
         }
 

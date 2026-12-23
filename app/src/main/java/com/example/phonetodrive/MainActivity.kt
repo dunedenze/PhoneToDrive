@@ -70,6 +70,9 @@ class MainActivity : FragmentActivity() {
         b.passwordInput.setText(s.password)
         chargingOnly = s.chargingOnly
         b.chargingSwitch.isChecked = chargingOnly
+        if (s.passwordUnreadable) {
+            showResult("Your saved router password couldn't be read. Type it in again, then press Test connection.", ok = false)
+        }
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -146,7 +149,9 @@ class MainActivity : FragmentActivity() {
 
     private fun saveConnection() {
         handler.removeCallbacks(autoSave)
-        currentConnection().save(this)
+        if (!currentConnection().save(this)) {
+            showResult("Couldn't store the password securely on this phone, so it was not saved. Try again or restart the phone.", ok = false)
+        }
         renderAll()
     }
 
@@ -157,14 +162,25 @@ class MainActivity : FragmentActivity() {
         val d = DialogFolderBinding.inflate(layoutInflater)
         val isNew = existing == null
         var uri = existing?.localUri ?: ""
-        var time = existing?.dailyTime?.takeIf { it.isNotEmpty() } ?: "02:00"
+        var time = existing?.time?.takeIf { it.isNotEmpty() } ?: "02:00"
         val original = existing?.afterCopy ?: AfterCopy.KEEP
+        var schedule = existing?.schedule ?: Schedules.OFF
+        var monthDay = existing?.monthDay ?: 1
+        val dayChips = listOf(
+            d.chipMon to 1, d.chipTue to 2, d.chipWed to 3, d.chipThu to 4,
+            d.chipFri to 5, d.chipSat to 6, d.chipSun to 7,
+        )
 
         d.folderLabel.text = Folders.label(uri)
         d.remoteInput.setText(existing?.remoteFolder ?: "")
         d.maxInput.setText(existing?.maxMb?.takeIf { it > 0 }?.toString() ?: "")
         d.enabledSwitch.isChecked = existing?.enabled ?: true
-        d.dailySwitch.isChecked = existing?.dailyTime?.isNotEmpty() ?: false
+        d.radioSchedOff.isChecked = schedule == Schedules.OFF
+        d.radioSchedDaily.isChecked = schedule == Schedules.DAILY
+        d.radioSchedWeekly.isChecked = schedule == Schedules.WEEKLY
+        d.radioSchedMonthly.isChecked = schedule == Schedules.MONTHLY
+        d.monthInput.setText(existing?.takeIf { it.schedule == Schedules.MONTHLY }?.monthDay?.toString() ?: "")
+        dayChips.forEach { (chip, n) -> chip.isChecked = existing?.days?.contains(n) ?: false }
         d.typePhotos.isChecked = existing?.types?.contains("PHOTOS") ?: false
         d.typeVideos.isChecked = existing?.types?.contains("VIDEOS") ?: false
         d.typeAudio.isChecked = existing?.types?.contains("AUDIO") ?: false
@@ -175,12 +191,22 @@ class MainActivity : FragmentActivity() {
         d.radioDelete.isChecked = original == AfterCopy.DELETE
         d.deleteFolderButton.visibility = if (isNew) View.GONE else View.VISIBLE
 
-        fun renderTime() {
+        fun renderSchedule() {
             d.timeButton.text = "Time: $time"
-            d.timeButton.isEnabled = d.dailySwitch.isChecked
+            d.timeButton.isEnabled = schedule != Schedules.OFF
+            d.daysGroup.visibility = if (schedule == Schedules.WEEKLY) View.VISIBLE else View.GONE
+            d.monthLayout.visibility = if (schedule == Schedules.MONTHLY) View.VISIBLE else View.GONE
         }
-        renderTime()
-        d.dailySwitch.setOnCheckedChangeListener { _, _ -> renderTime() }
+        renderSchedule()
+        d.scheduleGroup.setOnCheckedChangeListener { _, id ->
+            schedule = when (id) {
+                d.radioSchedDaily.id -> Schedules.DAILY
+                d.radioSchedWeekly.id -> Schedules.WEEKLY
+                d.radioSchedMonthly.id -> Schedules.MONTHLY
+                else -> Schedules.OFF
+            }
+            renderSchedule()
+        }
 
         d.chooseFolderButton.setOnClickListener {
             pendingPick = { picked ->
@@ -200,8 +226,7 @@ class MainActivity : FragmentActivity() {
                 .build()
             picker.addOnPositiveButtonClickListener {
                 time = String.format("%02d:%02d", picker.hour, picker.minute)
-                d.dailySwitch.isChecked = true
-                renderTime()
+                renderSchedule()
             }
             picker.show(supportFragmentManager, "folder_time")
         }
@@ -226,12 +251,16 @@ class MainActivity : FragmentActivity() {
                 d.radioDelete.isChecked -> AfterCopy.DELETE
                 else -> AfterCopy.KEEP
             }
+            val days = dayChips.filter { it.first.isChecked }.map { it.second }.toSet()
             return FolderJob(
                 id = existing?.id ?: Folders.newId(),
                 localUri = uri,
                 remoteFolder = d.remoteInput.text.toString().trim(),
                 afterCopy = mode,
-                dailyTime = if (d.dailySwitch.isChecked) time else "",
+                schedule = schedule,
+                time = if (schedule == Schedules.OFF) "" else time,
+                days = days,
+                monthDay = d.monthInput.text.toString().trim().toIntOrNull() ?: monthDay,
                 types = types,
                 maxMb = d.maxInput.text.toString().trim().toLongOrNull() ?: 0L,
                 enabled = d.enabledSwitch.isChecked,
@@ -249,6 +278,14 @@ class MainActivity : FragmentActivity() {
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 if (uri.isEmpty()) {
                     Toast.makeText(this, "Choose the phone folder first.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (schedule == Schedules.WEEKLY && dayChips.none { it.first.isChecked }) {
+                    Toast.makeText(this, "Choose at least one day of the week.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (schedule == Schedules.MONTHLY && (d.monthInput.text.toString().toIntOrNull() ?: 0) !in 1..31) {
+                    Toast.makeText(this, "Enter a day of the month from 1 to 31.", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 val job = build()
@@ -583,8 +620,7 @@ class MainActivity : FragmentActivity() {
 
         val jobs = Folders.load(this)
         val last = Settings.lastStatus(this)
-        val dailyTimes = jobs.filter { it.enabled && it.dailyTime.isNotEmpty() }.map { it.dailyTime }.distinct()
-        val schedule = if (dailyTimes.isEmpty()) "" else " Daily backups run at ${dailyTimes.joinToString(", ")}."
+        val schedule = nextBackupText(jobs)?.let { "  $it" } ?: ""
 
         when {
             !currentConnection().configured -> setStatusCard(
@@ -609,6 +645,13 @@ class MainActivity : FragmentActivity() {
                 MR.attr.colorPrimaryContainer, MR.attr.colorOnPrimaryContainer,
             )
         }
+    }
+
+    /** "Next scheduled backup: Mon 29 Dec, 02:00", from the earliest enabled schedule. */
+    private fun nextBackupText(jobs: List<FolderJob>): String? {
+        val now = java.time.ZonedDateTime.now()
+        val next = jobs.filter { it.enabled }.mapNotNull { Schedules.nextRun(it, now) }.minOrNull() ?: return null
+        return "Next scheduled backup: " + next.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM, HH:mm", java.util.Locale.ENGLISH))
     }
 
     private fun isProblem(text: String): Boolean {
