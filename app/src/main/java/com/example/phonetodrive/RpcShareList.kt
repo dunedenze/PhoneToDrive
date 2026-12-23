@@ -36,6 +36,11 @@ object RpcShareList {
         if (ack.size < HEADER_LEN || ptype(ack) != PTYPE_BIND_ACK) {
             throw IllegalStateException("file server refused the share-list request")
         }
+        // Bind ack: the context result sits after the secondary address, padded to 4 bytes.
+        var p = 26 + u16(ack, 24)
+        p = (p + 3) and 3.inv()
+        val result = u16(ack, p + 4)
+        if (result != 0) throw IllegalStateException("file server didn't accept the share service (result $result)")
         val stub = exchange(io, requestPdu(host))
         return parseNetShareEnumStub(stub).filter { (it.type and 0xFFFF) == 0L && !it.name.endsWith("$") }
     }
@@ -52,7 +57,10 @@ object RpcShareList {
             buf = buf.copyOfRange(fragLen, buf.size)
 
             when (ptype(pdu)) {
-                PTYPE_FAULT -> throw IllegalStateException("file server returned an error")
+                PTYPE_FAULT -> {
+                    val status = if (pdu.size >= 28) (u16(pdu, 24) or (u16(pdu, 26) shl 16)) else -1
+                    throw IllegalStateException("file server returned an error (fault 0x%08X)".format(status))
+                }
                 PTYPE_RESPONSE -> Unit
                 else -> throw IllegalStateException("unexpected reply from file server")
             }
@@ -112,12 +120,10 @@ object RpcShareList {
         val s = ByteArrayOutputStream()
         // Fixed parts, in order: server name pointer, level, union tag, container pointer,
         // preferred max length, resume handle pointer.
-        le32(s, 0x00020000); le32(s, 1); le32(s, 1); le32(s, 0x00020004)
-        le32(s, 0xFFFFFFFFL); le32(s, 0x00020008)
-        // Deferred parts, in the same order: server name string, container, resume handle value.
-        writeWString(s, "\\\\$host")
-        le32(s, 0); le32(s, 0) // container: zero entries, no buffer
-        le32(s, 0)             // resume handle value
+        le32(s, 0); le32(s, 1); le32(s, 1); le32(s, 0x00020004)
+        le32(s, 0xFFFFFFFFL); le32(s, 0)
+        // Deferred parts: container with zero entries and no buffer.
+        le32(s, 0); le32(s, 0)
         return s.toByteArray()
     }
 

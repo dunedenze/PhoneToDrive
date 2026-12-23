@@ -65,11 +65,18 @@ class RpcShareListTest {
         return o.toByteArray()
     }
 
+    /** A bind acknowledgement that accepts the one presentation context. */
     private fun bindAck(): ByteArray {
         val o = ByteArrayOutputStream()
         o.write(5); o.write(0); o.write(12); o.write(3)
         o.write(0x10); o.write(0); o.write(0); o.write(0)
-        le16(o, 16); le16(o, 0); le32(o, 1)
+        le16(o, 56); le16(o, 0); le32(o, 1)
+        le16(o, 4280); le16(o, 4280); le32(o, 0)   // max xmit, max recv, assoc group
+        le16(o, 0)                                  // no secondary address
+        le16(o, 0)                                  // padding to 4 bytes
+        o.write(1); o.write(0); o.write(0); o.write(0) // one result
+        le16(o, 0); le16(o, 0)                      // result: accepted, reason
+        o.write(ByteArray(20))                      // transfer syntax
         return o.toByteArray()
     }
 

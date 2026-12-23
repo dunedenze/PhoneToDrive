@@ -38,7 +38,7 @@ It is one-way only: phone to drive. Nothing is copied back to the phone.
 - Files that are already on the drive with the same size are skipped on the first check. When the phone copy is going to be deleted or moved, the checksum is compared too, so a changed file is copied again before anything is removed.
 - Reading the file back for the checksum uses extra Wi-Fi traffic. "Keep" runs skip this check.
 - The app copies only files, not empty folders.
-- **Find drive** asks the router for its share list (a Windows file-sharing call written into the app). That part has been checked only with unit tests, not against a real router. If it lists nothing, the app also tries common drive names, and you can always type the share name by hand.
+- **Find drive** asks the router for its share list (a Windows file-sharing call written into the app). It was tested against a Zyxel router with its file sharing turned on. If it lists nothing, the app also tries common drive names, and you can always type the share name by hand.
 
 ## Building from source
 
@@ -70,6 +70,7 @@ All released versions are listed here. The newest is at the top. You can also se
 
 | Version | Date | Download | Notes |
 |---|---|---|---|
+| 1.3 | 2026-12-23 | [PhoneToDrive-v1.3.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.3/PhoneToDrive-v1.3.apk) | Fixes **Find drive** on Zyxel and similar routers: the share list now loads. |
 | 1.2 | 2026-12-23 | [PhoneToDrive-v1.2.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.2/PhoneToDrive-v1.2.apk) | Daily run at a set time (replaces the hours interval). Notifications after runs. SHA-256 check before delete or move. |
 | 1.1 | 2026-12-23 | [PhoneToDrive-v1.1.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.1/PhoneToDrive-v1.1.apk) | Adds **Find drive**: fills in the router address, logs in without a password when the router allows it, and lists the drives. |
 | 1.0 | 2026-12-23 | [PhoneToDrive-v1.0.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.0/PhoneToDrive-v1.0.apk) | First release. Debug build, for sideloading. |
