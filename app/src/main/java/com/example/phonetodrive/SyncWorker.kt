@@ -3,7 +3,9 @@ package com.example.phonetodrive
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -53,7 +55,7 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
             if (r.copied > 0 || r.failed > 0 || r.stopped) notify(text)
             Result.success()
         } catch (e: Exception) {
-            val msg = "Failed: ${e.message ?: e.javaClass.simpleName}"
+            val msg = "Failed: ${Smb.explain(e)}"
             Settings.addRun(ctx, msg)
             notify(msg)
             Result.retry()
@@ -236,6 +238,12 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    ctx, 0, Intent(ctx, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            )
             .build()
         NotificationManagerCompat.from(ctx).notify(NOTIFY_ID, n)
     }

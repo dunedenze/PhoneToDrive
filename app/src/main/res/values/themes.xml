@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material 3 with dynamic (Material You) colours applied in MainActivity. Follows light and dark mode. -->
+    <style name="Theme.PhoneToDrive" parent="Theme.Material3.DayNight.NoActionBar" />
+</resources>

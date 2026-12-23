@@ -66,6 +66,26 @@ object Smb {
             (listed + probed).distinct()
         }
 
+    /** "(usb2_sdb1)FOTOS" shows as "FOTOS". The real name is still used to connect. */
+    fun friendlyShare(name: String): String =
+        name.replace(Regex("^\\([^)]*\\)"), "").ifBlank { name }
+
+    /** A short, plain-language reason for a connection error, with what to check. */
+    fun explain(e: Throwable): String {
+        val text = (e.message ?: "") + " " + e.javaClass.simpleName
+        return when {
+            text.contains("LOGON") || text.contains("ACCESS_DENIED") ->
+                "The router didn't accept the login. If it asks for a username and password, type them in and try again."
+            text.contains("BAD_NETWORK_NAME") || text.contains("OBJECT_NAME_NOT_FOUND") ||
+                text.contains("OBJECT_PATH_NOT_FOUND") ->
+                "That share name isn't on the router. Check the name in the router's USB settings."
+            e is java.net.ConnectException || e is java.net.SocketTimeoutException ||
+                e is java.net.UnknownHostException || text.contains("timed out", ignoreCase = true) ->
+                "Can't reach the router. Check the phone is on your home Wi-Fi and file sharing is on in the router."
+            else -> e.message ?: e.javaClass.simpleName
+        }
+    }
+
     /**
      * Checks the login and the share without writing anything. Returns a message for the
      * user. Throws if the router can't be reached or the login fails.
