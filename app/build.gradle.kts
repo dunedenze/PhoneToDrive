@@ -46,4 +46,5 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // real JSON for unit tests; Android's copy is a stub there
 }

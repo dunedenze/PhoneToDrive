@@ -11,17 +11,17 @@ const val BACKUP_FOLDER = "backed up"
 
 enum class AfterCopy { KEEP, DELETE, MOVE }
 
+/** Connection to the router and general options. Folders are kept in [Folders]. */
 data class Settings(
     val host: String = "",
     val share: String = "",
     val user: String = "",
     val password: String = "",
-    val remoteFolder: String = "",
-    val localFolderUri: String = "",
-    val afterCopy: AfterCopy = AfterCopy.KEEP,
-    /** Time of day for the daily run, "HH:mm". Blank means only "Run now". */
-    val dailyTime: String = "02:00",
+    /** Scheduled backups wait until the phone is charging. "Back up now" ignores this. */
+    val chargingOnly: Boolean = false,
 ) {
+    val configured: Boolean get() = host.isNotBlank() && share.isNotBlank()
+
     fun save(ctx: Context) {
         prefs(ctx).edit()
             .putString("host", host)
@@ -29,10 +29,7 @@ data class Settings(
             .putString("user", user)
             .putString("passwordEnc", if (password.isEmpty()) "" else SecureStore.encrypt(password))
             .remove("password") // plain-text copy from older versions
-            .putString("remoteFolder", remoteFolder)
-            .putString("localFolderUri", localFolderUri)
-            .putString("afterCopy", afterCopy.name)
-            .putString("dailyTime", dailyTime)
+            .putBoolean("chargingOnly", chargingOnly)
             .apply()
     }
 
@@ -55,14 +52,24 @@ data class Settings(
                 share = p.getString("share", "") ?: "",
                 user = p.getString("user", "") ?: "",
                 password = password,
-                remoteFolder = p.getString("remoteFolder", "") ?: "",
-                localFolderUri = p.getString("localFolderUri", "") ?: "",
-                afterCopy = AfterCopy.valueOf(p.getString("afterCopy", AfterCopy.KEEP.name) ?: AfterCopy.KEEP.name),
-                dailyTime = p.getString("dailyTime", "02:00") ?: "02:00",
+                chargingOnly = p.getBoolean("chargingOnly", false),
             )
             // Move an older plain-text password into encrypted storage.
             if (p.contains("password")) s.save(ctx)
             return s
+        }
+
+        /** Connection state from the last Test or Find: "ok", "fail", or "" (not tried). */
+        fun connectionState(ctx: Context): String = prefs(ctx).getString("connState", "") ?: ""
+
+        fun setConnectionState(ctx: Context, state: String) {
+            prefs(ctx).edit().putString("connState", state).apply()
+        }
+
+        fun checklistHidden(ctx: Context): Boolean = prefs(ctx).getBoolean("checklistHidden", false)
+
+        fun hideChecklist(ctx: Context) {
+            prefs(ctx).edit().putBoolean("checklistHidden", true).apply()
         }
 
         /** Adds a line to the run history, keeping the newest [HISTORY_LIMIT] entries. */
@@ -86,5 +93,8 @@ data class Settings(
         }
 
         fun lastStatus(ctx: Context): String = history(ctx).firstOrNull() ?: "No runs yet"
+
+        /** Keys used by version 2 and earlier, for folders that were saved there. */
+        internal fun legacyFolderPrefs(ctx: Context) = prefs(ctx)
     }
 }

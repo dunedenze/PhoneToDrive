@@ -28,31 +28,45 @@ import java.security.MessageDigest
 import java.util.EnumSet
 
 /**
- * Copies every file in the chosen phone folder (including subfolders) to the
- * USB drive on the router. When the phone copy is going to be deleted or moved,
- * the copy on the drive is checked with SHA-256 first, so a file is only removed
- * after its copy is confirmed identical.
+ * Backs up the phone folders to the USB drive. Runs every enabled folder, or only the one
+ * named in its input. When a phone copy is going to be deleted or moved, the copy on the
+ * drive is checked with SHA-256 first.
  */
 class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
 
-    private class Summary(val copied: Int, val failed: Int, val lastError: String, val stopped: Boolean)
+    private class Summary(val name: String, val copied: Int, val failed: Int, val lastError: String)
 
     override fun doWork(): Result {
-        val s = Settings.load(ctx)
-        if (s.host.isBlank() || s.share.isBlank() || s.localFolderUri.isBlank()) {
-            val msg = "Not set up yet: fill in the form and choose a folder"
-            Settings.addRun(ctx, msg)
+        val settings = Settings.load(ctx)
+        if (!settings.configured) {
+            Settings.addRun(ctx, "Not set up yet: find the drive first")
             return Result.failure()
         }
+        val only = inputData.getString(Scheduler.KEY_FOLDER)
+        val jobs = Folders.load(ctx).filter { it.enabled && it.localUri.isNotEmpty() && (only == null || it.id == only) }
+        if (jobs.isEmpty()) {
+            Settings.addRun(ctx, "No folders to back up")
+            return Result.success()
+        }
+
+        val results = mutableListOf<Summary>()
         return try {
-            val r = sync(s)
+            for (job in jobs) {
+                if (isStopped) break
+                results += syncFolder(settings, job)
+            }
+            val copied = results.sumOf { it.copied }
+            val failed = results.sumOf { it.failed }
             val text = buildString {
-                append(if (r.stopped) "Stopped early: " else "Done: ")
-                append("${r.copied} file(s) backed up")
-                if (r.failed > 0) append(", ${r.failed} failed. Last error: ${r.lastError}")
+                append(if (isStopped) "Stopped early: " else "Done: ")
+                append(results.joinToString("; ") { "${it.name} ${it.copied} copied" })
+                if (failed > 0) {
+                    val err = results.lastOrNull { it.lastError.isNotEmpty() }?.lastError.orEmpty()
+                    append(". $failed failed. Last error: $err")
+                }
             }
             Settings.addRun(ctx, text)
-            if (r.copied > 0 || r.failed > 0 || r.stopped) notify(text)
+            if (copied > 0 || failed > 0 || isStopped) notify(text)
             Result.success()
         } catch (e: Exception) {
             val msg = "Failed: ${Smb.explain(e)}"
@@ -62,28 +76,32 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
         }
     }
 
-    private fun sync(s: Settings): Summary {
-        val root = DocumentFile.fromTreeUri(ctx, Uri.parse(s.localFolderUri))
-            ?: throw IllegalStateException("can't open the phone folder, choose it again")
-        val verify = s.afterCopy != AfterCopy.KEEP
+    private fun syncFolder(settings: Settings, job: FolderJob): Summary {
+        val name = Folders.label(job.localUri).substringAfterLast(" › ")
+        val root = DocumentFile.fromTreeUri(ctx, Uri.parse(job.localUri))
+            ?: return Summary(name, 0, 1, "can't open the phone folder, choose it again")
+        val verify = job.afterCopy != AfterCopy.KEEP
 
         val files = mutableListOf<Pair<DocumentFile, String>>()
-        collect(root, "", files)
+        collect(root, "", job, files)
 
-        val base = s.remoteFolder.trim().trim('/', '\\').replace('/', '\\')
+        val base = job.remoteFolder.trim().trim('/', '\\').replace('/', '\\')
         var copied = 0
         var failed = 0
         var lastError = ""
 
-        Smb.withSession(s.host, s.user, s.password) { session ->
-            val share = session.connectShare(s.share) as DiskShare
+        Smb.withSession(settings.host, settings.user, settings.password) { session ->
+            val share = session.connectShare(settings.share) as DiskShare
             if (base.isNotEmpty()) ensureRemoteDir(share, base)
 
             for ((file, rel) in files) {
                 if (isStopped) break
-                // Progress shown in the app while the run is going.
                 setProgressAsync(
-                    workDataOf("done" to copied, "total" to files.size, "current" to (file.name ?: ""))
+                    workDataOf(
+                        "done" to copied,
+                        "total" to files.size,
+                        "current" to "$name: ${file.name ?: ""}",
+                    )
                 )
                 val relWin = rel.replace('/', '\\')
                 val remote = if (base.isEmpty()) relWin else "$base\\$relWin"
@@ -92,7 +110,7 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
                     if (!upload(share, file, remote, verify)) {
                         throw IllegalStateException("copy on the drive doesn't match ${file.name}")
                     }
-                    when (s.afterCopy) {
+                    when (job.afterCopy) {
                         AfterCopy.KEEP -> Unit
                         AfterCopy.DELETE -> if (!file.delete()) {
                             throw IllegalStateException("couldn't delete ${file.name}")
@@ -106,17 +124,17 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
                 }
             }
         }
-        return Summary(copied, failed, lastError, isStopped)
+        return Summary(name, copied, failed, lastError)
     }
 
-    /** Lists all files under [dir], skipping the "backed up" folder. */
-    private fun collect(dir: DocumentFile, rel: String, out: MutableList<Pair<DocumentFile, String>>) {
+    /** Lists the files to back up under [dir], skipping the "backed up" folder and files the filters exclude. */
+    private fun collect(dir: DocumentFile, rel: String, job: FolderJob, out: MutableList<Pair<DocumentFile, String>>) {
         for (f in dir.listFiles()) {
             val name = f.name ?: continue
             val path = if (rel.isEmpty()) name else "$rel/$name"
             if (f.isDirectory) {
-                if (name != BACKUP_FOLDER) collect(f, path, out)
-            } else if (f.isFile) {
+                if (name != BACKUP_FOLDER) collect(f, path, job, out)
+            } else if (f.isFile && Filters.allows(job, name, f.length())) {
                 out.add(f to path)
             }
         }

@@ -2,22 +2,25 @@ package com.example.phonetodrive
 
 import android.Manifest
 import android.content.Context
+import android.content.DialogInterface
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.DocumentsContract
 import android.view.View
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.core.widget.addTextChangedListener
 import androidx.fragment.app.FragmentActivity
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.example.phonetodrive.databinding.ActivityMainBinding
+import com.example.phonetodrive.databinding.DialogFolderBinding
+import com.example.phonetodrive.databinding.ItemFolderBinding
 import com.google.android.material.R as MR
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.MaterialColors
@@ -25,53 +28,48 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.timepicker.MaterialTimePicker
 import com.google.android.material.timepicker.TimeFormat
-import com.example.phonetodrive.databinding.ActivityMainBinding
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.smbj.share.DiskShare
 
 class MainActivity : FragmentActivity() {
 
     private lateinit var b: ActivityMainBinding
 
-    // Autosave: changes are saved shortly after the user stops typing.
+    // Autosave: connection changes are saved shortly after the user stops typing.
     private val handler = Handler(Looper.getMainLooper())
-    private val autoSave = Runnable { saveNow() }
+    private val autoSave = Runnable { saveConnection() }
 
-    private var folderUri = ""
-    private var dailyTime = ""
-    private var scheduledTime = ""
-    private var savedMode = AfterCopy.KEEP
+    private var chargingOnly = false
     private var running: WorkInfo? = null
-    private var ignoreModeChange = false
+    private var restoring = false
+
+    /** Set before opening the folder picker; called with the chosen folder's URI. */
+    private var pendingPick: ((String) -> Unit)? = null
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            folderUri = uri.toString()
-            saveNow()
+        val pick = pendingPick
+        pendingPick = null
+        if (uri != null && pick != null) {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            pick(uri.toString())
         }
     }
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this) // Material You colours on Android 12+
+        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
 
         val s = Settings.load(this)
-        folderUri = s.localFolderUri
-        dailyTime = s.dailyTime
-        scheduledTime = s.dailyTime
-        savedMode = s.afterCopy
-
-        // Fill the form first, then attach listeners, so filling does not trigger a save.
         b.hostInput.setText(s.host)
         b.shareInput.setText(s.share)
         b.userInput.setText(s.user)
         b.passwordInput.setText(s.password)
-        b.remoteInput.setText(s.remoteFolder)
-        setModeChecked(s.afterCopy)
-        b.dailySwitch.isChecked = dailyTime.isNotEmpty()
+        chargingOnly = s.chargingOnly
+        b.chargingSwitch.isChecked = chargingOnly
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -79,54 +77,51 @@ class MainActivity : FragmentActivity() {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        // Make sure the daily schedule matches the saved settings.
-        Scheduler.apply(this, s)
-
-        for (field in listOf(b.hostInput, b.shareInput, b.userInput, b.passwordInput, b.remoteInput)) {
-            field.addTextChangedListener(afterTextChanged = { scheduleSave() })
-        }
-
-        b.modeGroup.setOnCheckedChangeListener { _, id ->
-            if (ignoreModeChange) return@setOnCheckedChangeListener
-            val mode = modeFor(id)
-            if (mode == AfterCopy.KEEP) {
-                savedMode = mode
+        // Watch typing in the connection fields. Changing them means the last test no longer applies.
+        for (field in listOf(b.hostInput, b.shareInput, b.userInput, b.passwordInput)) {
+            field.addTextChangedListener(afterTextChanged = {
+                Settings.setConnectionState(this, "")
                 scheduleSave()
-            } else {
-                confirmRiskyMode(mode)
-            }
+            })
         }
 
-        b.dailySwitch.setOnCheckedChangeListener { _, checked ->
-            dailyTime = when {
-                !checked -> ""
-                dailyTime.isEmpty() -> "02:00"
-                else -> dailyTime
-            }
-            renderTime()
-            scheduleSave()
-        }
-        b.timeButton.setOnClickListener { pickTime() }
-
-        b.chooseFolderButton.setOnClickListener { pickFolder.launch(null) }
         b.findDriveButton.setOnClickListener { findDrive() }
         b.testButton.setOnClickListener { testConnection() }
+        b.addFolderButton.setOnClickListener { openFolderDialog(null) }
+        b.restoreButton.setOnClickListener { startRestore() }
+        b.hideChecklistButton.setOnClickListener {
+            Settings.hideChecklist(this)
+            renderAll()
+        }
+        b.chargingSwitch.setOnCheckedChangeListener { _, checked ->
+            chargingOnly = checked
+            saveConnection()
+            Scheduler.applyAll(this) // re-apply schedules with the new charging rule
+        }
         b.backupNowButton.setOnClickListener {
             if (running != null) stopBackup() else backUpNow()
         }
 
-        // Live progress of any running backup.
-        WorkManager.getInstance(this).getWorkInfosByTagLiveData(Scheduler.SYNC_TAG).observe(this) { infos ->
+        val wm = WorkManager.getInstance(this)
+        wm.getWorkInfosByTagLiveData(Scheduler.SYNC_TAG).observe(this) { infos ->
             running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
             renderAll()
         }
+        wm.getWorkInfosByTagLiveData(Scheduler.RESTORE_TAG).observe(this) { infos ->
+            restoring = infos.any { it.state == WorkInfo.State.RUNNING }
+            renderAll()
+        }
 
+        Scheduler.applyAll(this)
         renderAll()
     }
 
     override fun onPause() {
         super.onPause()
-        if (::b.isInitialized) saveNow() // never lose a change when leaving the app
+        if (::b.isInitialized) {
+            handler.removeCallbacks(autoSave)
+            saveConnection() // never lose a change when leaving the app
+        }
     }
 
     override fun onResume() {
@@ -134,59 +129,163 @@ class MainActivity : FragmentActivity() {
         if (::b.isInitialized) renderAll()
     }
 
-    // ---- saving ----------------------------------------------------------
+    // ---- saving -------------------------------------------------------------
 
     private fun scheduleSave() {
         handler.removeCallbacks(autoSave)
         handler.postDelayed(autoSave, 700)
     }
 
-    private fun saveNow() {
+    private fun currentConnection() = Settings(
+        host = b.hostInput.text.toString().trim(),
+        share = b.shareInput.text.toString().trim(),
+        user = b.userInput.text.toString().trim(),
+        password = b.passwordInput.text.toString(),
+        chargingOnly = chargingOnly,
+    )
+
+    private fun saveConnection() {
         handler.removeCallbacks(autoSave)
-        val s = Settings(
-            host = b.hostInput.text.toString().trim(),
-            share = b.shareInput.text.toString().trim(),
-            user = b.userInput.text.toString().trim(),
-            password = b.passwordInput.text.toString(),
-            remoteFolder = b.remoteInput.text.toString().trim(),
-            localFolderUri = folderUri,
-            afterCopy = savedMode,
-            dailyTime = dailyTime,
-        )
-        s.save(this)
-        if (s.dailyTime != scheduledTime) {
-            Scheduler.apply(this, s)
-            scheduledTime = s.dailyTime
-        }
+        currentConnection().save(this)
         renderAll()
     }
 
-    // ---- choices that need care ------------------------------------------
+    // ---- folders ------------------------------------------------------------
 
-    private fun modeFor(id: Int): AfterCopy = when (id) {
-        b.modeDelete.id -> AfterCopy.DELETE
-        b.modeMove.id -> AfterCopy.MOVE
-        else -> AfterCopy.KEEP
-    }
+    /** Opens the editor for a new folder (job == null) or an existing one. */
+    private fun openFolderDialog(existing: FolderJob?) {
+        val d = DialogFolderBinding.inflate(layoutInflater)
+        val isNew = existing == null
+        var uri = existing?.localUri ?: ""
+        var time = existing?.dailyTime?.takeIf { it.isNotEmpty() } ?: "02:00"
+        val original = existing?.afterCopy ?: AfterCopy.KEEP
 
-    private fun setModeChecked(mode: AfterCopy) {
-        ignoreModeChange = true
-        b.modeGroup.check(
-            when (mode) {
-                AfterCopy.KEEP -> b.modeKeep.id
-                AfterCopy.MOVE -> b.modeMove.id
-                AfterCopy.DELETE -> b.modeDelete.id
+        d.folderLabel.text = Folders.label(uri)
+        d.remoteInput.setText(existing?.remoteFolder ?: "")
+        d.maxInput.setText(existing?.maxMb?.takeIf { it > 0 }?.toString() ?: "")
+        d.enabledSwitch.isChecked = existing?.enabled ?: true
+        d.dailySwitch.isChecked = existing?.dailyTime?.isNotEmpty() ?: false
+        d.typePhotos.isChecked = existing?.types?.contains("PHOTOS") ?: false
+        d.typeVideos.isChecked = existing?.types?.contains("VIDEOS") ?: false
+        d.typeAudio.isChecked = existing?.types?.contains("AUDIO") ?: false
+        d.typeDocs.isChecked = existing?.types?.contains("DOCUMENTS") ?: false
+        d.typeOther.isChecked = existing?.types?.contains("OTHER") ?: false
+        d.radioKeep.isChecked = original == AfterCopy.KEEP
+        d.radioMove.isChecked = original == AfterCopy.MOVE
+        d.radioDelete.isChecked = original == AfterCopy.DELETE
+        d.deleteFolderButton.visibility = if (isNew) View.GONE else View.VISIBLE
+
+        fun renderTime() {
+            d.timeButton.text = "Time: $time"
+            d.timeButton.isEnabled = d.dailySwitch.isChecked
+        }
+        renderTime()
+        d.dailySwitch.setOnCheckedChangeListener { _, _ -> renderTime() }
+
+        d.chooseFolderButton.setOnClickListener {
+            pendingPick = { picked ->
+                uri = picked
+                d.folderLabel.text = Folders.label(picked)
             }
-        )
-        ignoreModeChange = false
+            pickFolder.launch(null)
+        }
+
+        d.timeButton.setOnClickListener {
+            val parts = time.split(":")
+            val picker = MaterialTimePicker.Builder()
+                .setTimeFormat(TimeFormat.CLOCK_24H)
+                .setHour(parts.getOrNull(0)?.toIntOrNull() ?: 2)
+                .setMinute(parts.getOrNull(1)?.toIntOrNull() ?: 0)
+                .setTitleText("Back up every day at")
+                .build()
+            picker.addOnPositiveButtonClickListener {
+                time = String.format("%02d:%02d", picker.hour, picker.minute)
+                d.dailySwitch.isChecked = true
+                renderTime()
+            }
+            picker.show(supportFragmentManager, "folder_time")
+        }
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(if (isNew) "Add a folder" else "Folder settings")
+            .setView(d.root)
+            .setPositiveButton("Save", null) // set below so an invalid entry keeps the dialog open
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        fun build(): FolderJob {
+            val types = buildSet {
+                if (d.typePhotos.isChecked) add("PHOTOS")
+                if (d.typeVideos.isChecked) add("VIDEOS")
+                if (d.typeAudio.isChecked) add("AUDIO")
+                if (d.typeDocs.isChecked) add("DOCUMENTS")
+                if (d.typeOther.isChecked) add("OTHER")
+            }
+            val mode = when {
+                d.radioMove.isChecked -> AfterCopy.MOVE
+                d.radioDelete.isChecked -> AfterCopy.DELETE
+                else -> AfterCopy.KEEP
+            }
+            return FolderJob(
+                id = existing?.id ?: Folders.newId(),
+                localUri = uri,
+                remoteFolder = d.remoteInput.text.toString().trim(),
+                afterCopy = mode,
+                dailyTime = if (d.dailySwitch.isChecked) time else "",
+                types = types,
+                maxMb = d.maxInput.text.toString().trim().toLongOrNull() ?: 0L,
+                enabled = d.enabledSwitch.isChecked,
+            )
+        }
+
+        fun commit(job: FolderJob) {
+            Folders.upsert(this, job)
+            Scheduler.apply(this, job, chargingOnly)
+            renderAll()
+            dialog.dismiss()
+        }
+
+        dialog.setOnShowListener {
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                if (uri.isEmpty()) {
+                    Toast.makeText(this, "Choose the phone folder first.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val job = build()
+                // Delete and Move need a clear yes, and only when they are newly chosen.
+                if (job.afterCopy != AfterCopy.KEEP && job.afterCopy != original) {
+                    confirmRiskyMode(job.afterCopy) { commit(job) }
+                } else {
+                    commit(job)
+                }
+            }
+        }
+
+        d.deleteFolderButton.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Remove this folder?")
+                .setMessage("It will no longer be backed up. Its files stay on your phone and on the drive.")
+                .setPositiveButton("Remove") { _, _ ->
+                    existing?.let {
+                        Folders.delete(this, it.id)
+                        Scheduler.cancelFolder(this, it.id)
+                    }
+                    renderAll()
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        dialog.show()
     }
 
-    /** Delete and Move need a clear yes. Cancelling puts the previous choice back. */
-    private fun confirmRiskyMode(mode: AfterCopy) {
+    /** Explains Delete or Move before they are used. [onYes] runs only on a clear yes. */
+    private fun confirmRiskyMode(mode: AfterCopy, onYes: () -> Unit) {
         val title = if (mode == AfterCopy.DELETE) "Delete files from the phone?" else "Move files to a backup folder?"
         val message = if (mode == AfterCopy.DELETE) {
             "After each file is copied and checked on the drive, it will be deleted from this phone. " +
-                "Files on the drive are kept. Make sure the drive folder is the one you want."
+                "The copy on the drive is kept."
         } else {
             "After each file is copied and checked on the drive, it will be moved into a \"$BACKUP_FOLDER\" " +
                 "folder on this phone."
@@ -194,40 +293,40 @@ class MainActivity : FragmentActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle(title)
             .setMessage(message)
-            .setPositiveButton("Yes, use this") { _, _ ->
-                savedMode = mode
-                scheduleSave()
-            }
-            .setNegativeButton("Cancel") { _, _ -> setModeChecked(savedMode) }
-            .setOnCancelListener { setModeChecked(savedMode) }
+            .setPositiveButton("Yes, use this") { _, _ -> onYes() }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun pickTime() {
-        val parts = dailyTime.split(":")
-        val hour = parts.getOrNull(0)?.toIntOrNull() ?: 2
-        val minute = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        val picker = MaterialTimePicker.Builder()
-            .setTimeFormat(TimeFormat.CLOCK_24H)
-            .setHour(hour)
-            .setMinute(minute)
-            .setTitleText("Back up every day at")
-            .build()
-        picker.addOnPositiveButtonClickListener {
-            dailyTime = String.format("%02d:%02d", picker.hour, picker.minute)
-            b.dailySwitch.isChecked = true
-            renderTime()
-            scheduleSave()
-        }
-        picker.show(supportFragmentManager, "time")
-    }
-
-    private fun backUpNow() {
-        if (!configured()) {
-            Snackbar.make(b.root, "Find the drive and choose a folder first.", Snackbar.LENGTH_LONG).show()
+    private fun renderFolders() {
+        b.folderList.removeAllViews()
+        val jobs = Folders.load(this)
+        if (jobs.isEmpty()) {
+            b.folderList.addView(bodyText(getString(R.string.no_folders)))
             return
         }
-        saveNow()
+        for (job in jobs) {
+            val row = ItemFolderBinding.inflate(layoutInflater, b.folderList, false)
+            row.folderTitle.text = Folders.label(job.localUri)
+            row.folderSummary.text = (if (job.enabled) "" else "Paused · ") + job.summary()
+            row.folderCard.setOnClickListener { openFolderDialog(job) }
+            b.folderList.addView(row.root)
+        }
+    }
+
+    // ---- backing up and restoring -------------------------------------------
+
+    private fun backUpNow() {
+        val conn = currentConnection()
+        if (!conn.configured) {
+            Snackbar.make(b.root, "Set up the router first (see Router and drive).", Snackbar.LENGTH_LONG).show()
+            return
+        }
+        if (Folders.load(this).none { it.enabled && it.localUri.isNotEmpty() }) {
+            Snackbar.make(b.root, "Add a folder to back up first.", Snackbar.LENGTH_LONG).show()
+            return
+        }
+        saveConnection()
         Scheduler.runNow(this)
         Snackbar.make(b.root, "Backup started.", Snackbar.LENGTH_SHORT).show()
     }
@@ -238,25 +337,100 @@ class MainActivity : FragmentActivity() {
         Snackbar.make(b.root, "Stopping after the file in progress…", Snackbar.LENGTH_LONG).show()
     }
 
-    // ---- network actions ------------------------------------------------
+    /** Starts by choosing a folder on the drive, then a folder on the phone to copy it into. */
+    private fun startRestore() {
+        if (!currentConnection().configured) {
+            Snackbar.make(b.root, "Set up the router first (see Router and drive).", Snackbar.LENGTH_LONG).show()
+            return
+        }
+        saveConnection()
+        browseDrive("")
+    }
+
+    private fun browseDrive(path: String) {
+        val conn = currentConnection()
+        showResult("Looking at the drive…", ok = true)
+        Thread {
+            val result = runCatching {
+                Smb.withSession(conn.host, conn.user, conn.password) { session ->
+                    val share = session.connectShare(conn.share) as DiskShare
+                    share.list(path)
+                        .filter { isDirectory(it.fileAttributes) && it.fileName != "." && it.fileName != ".." }
+                        .map { it.fileName }
+                        .sorted()
+                }
+            }
+            runOnUiThread {
+                result.onSuccess { names ->
+                    showResult("", ok = true)
+                    showBrowser(path, names)
+                }.onFailure { showResult(Smb.explain(it), ok = false) }
+            }
+        }.start()
+    }
+
+    private fun isDirectory(attributes: Long): Boolean =
+        (attributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
+
+    private fun showBrowser(path: String, names: List<String>) {
+        val hasUp = path.isNotEmpty()
+        val items = buildList {
+            if (hasUp) add("⬆  Up one level")
+            names.forEach { add("📁  $it") }
+            if (isEmpty()) add("(no folders here)")
+        }.toTypedArray()
+        val title = if (path.isEmpty()) "Drive: choose a folder" else "Drive: $path"
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setItems(items) { _, i ->
+                when {
+                    hasUp && i == 0 -> browseDrive(path.substringBeforeLast('\\', ""))
+                    else -> {
+                        val index = if (hasUp) i - 1 else i
+                        names.getOrNull(index)?.let { name ->
+                            browseDrive(if (path.isEmpty()) name else "$path\\$name")
+                        }
+                    }
+                }
+            }
+            .setPositiveButton("Restore this folder") { _, _ -> chooseRestoreDestination(path) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun chooseRestoreDestination(remotePath: String) {
+        Toast.makeText(this, "Now choose where on your phone to put the files.", Toast.LENGTH_LONG).show()
+        pendingPick = { localUri ->
+            Scheduler.restore(this, remotePath, localUri)
+            Snackbar.make(b.root, "Restore started. Existing files are skipped.", Snackbar.LENGTH_LONG).show()
+        }
+        pickFolder.launch(null)
+    }
+
+    // ---- router connection ---------------------------------------------------
 
     /** Checks the router, login, and share without copying anything. */
     private fun testConnection() {
-        val host = b.hostInput.text.toString().trim()
-        val share = b.shareInput.text.toString().trim()
-        val user = b.userInput.text.toString().trim()
-        val pass = b.passwordInput.text.toString()
-        val remote = b.remoteInput.text.toString().trim()
-        if (host.isEmpty() || share.isEmpty()) {
-            showResult("Enter the router address and share name first.", ok = false)
+        val conn = currentConnection()
+        if (conn.host.isEmpty() || conn.share.isEmpty()) {
+            Settings.setConnectionState(this, "fail")
+            showResult("Enter the router address and drive name first.", ok = false)
+            renderConnection()
             return
         }
         showResult("Testing the connection…", ok = true)
         Thread {
-            val result = runCatching { Smb.testShare(host, share, user, pass, remote) }
+            val result = runCatching { Smb.testShare(conn.host, conn.share, conn.user, conn.password, "") }
             runOnUiThread {
-                result.onSuccess { showResult(it, ok = true) }
-                    .onFailure { showResult(Smb.explain(it), ok = false) }
+                result.onSuccess {
+                    Settings.setConnectionState(this, "ok")
+                    showResult(it, ok = true)
+                }.onFailure {
+                    Settings.setConnectionState(this, "fail")
+                    showResult(Smb.explain(it), ok = false)
+                }
+                renderConnection()
             }
         }.start()
     }
@@ -265,7 +439,9 @@ class MainActivity : FragmentActivity() {
     private fun findDrive() {
         val gateway = gatewayIp()
         if (gateway == null) {
+            Settings.setConnectionState(this, "fail")
             showResult("Can't see your Wi-Fi router. Connect this phone to your home Wi-Fi and try again.", ok = false)
+            renderConnection()
             return
         }
         b.hostInput.setText(gateway)
@@ -278,12 +454,18 @@ class MainActivity : FragmentActivity() {
             runOnUiThread {
                 result.onSuccess { shares ->
                     if (shares.isEmpty()) {
-                        showResult("Connected, but no drives were found. Type the share name in by hand.", ok = false)
+                        Settings.setConnectionState(this, "fail")
+                        showResult("Connected, but no drives were found. Type the drive name in by hand.", ok = false)
                     } else {
-                        showResult("Found ${shares.size} drive(s). Choose one below.", ok = true)
+                        Settings.setConnectionState(this, "ok")
+                        showResult("Found ${shares.size} drive(s). Choose one.", ok = true)
                         showShareChooser(shares)
                     }
-                }.onFailure { showResult(Smb.explain(it), ok = false) }
+                }.onFailure {
+                    Settings.setConnectionState(this, "fail")
+                    showResult(Smb.explain(it), ok = false)
+                }
+                renderConnection()
             }
         }.start()
     }
@@ -294,15 +476,16 @@ class MainActivity : FragmentActivity() {
             .setTitle("Choose the drive")
             .setItems(labels) { _, i ->
                 b.shareInput.setText(shares[i]) // the real name, used to connect
+                Settings.setConnectionState(this, "ok")
                 showResult("Drive set to \"${labels[i]}\".", ok = true)
-                saveNow()
+                saveConnection()
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun showResult(text: String, ok: Boolean) {
-        b.connectionResult.visibility = View.VISIBLE
+        b.connectionResult.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
         b.connectionResult.text = text
         b.connectionResult.setTextColor(
             MaterialColors.getColor(b.root, if (ok) MR.attr.colorPrimary else MR.attr.colorError)
@@ -318,25 +501,37 @@ class MainActivity : FragmentActivity() {
         return "${gw and 0xff}.${(gw shr 8) and 0xff}.${(gw shr 16) and 0xff}.${(gw shr 24) and 0xff}"
     }
 
-    // ---- drawing the screen ----------------------------------------------
-
-    private fun configured(): Boolean =
-        b.hostInput.text.toString().isNotBlank() &&
-            b.shareInput.text.toString().isNotBlank() &&
-            folderUri.isNotEmpty()
+    // ---- drawing the screen ---------------------------------------------------
 
     private fun renderAll() {
         if (!::b.isInitialized) return
+        renderConnection()
         renderStatus()
-        renderTime()
-        renderFolder()
+        renderFolders()
+        renderChecklist()
         renderHistory()
+    }
+
+    /** Green when the last test passed, red when it failed, grey when it hasn't been tried. */
+    private fun renderConnection() {
+        when (Settings.connectionState(this)) {
+            "ok" -> {
+                b.connDot.setBackgroundResource(R.drawable.dot_green)
+                b.connText.text = "Connected to the router."
+            }
+            "fail" -> {
+                b.connDot.setBackgroundResource(R.drawable.dot_red)
+                b.connText.text = "Not connected. See the message below the buttons."
+            }
+            else -> {
+                b.connDot.setBackgroundResource(R.drawable.dot_grey)
+                b.connText.text = "Not tested yet. Tap Test connection."
+            }
+        }
     }
 
     private fun renderStatus() {
         val r = running
-        val last = Settings.history(this).firstOrNull()
-
         if (r != null) {
             val p = r.progress
             val done = p.getInt("done", 0)
@@ -355,36 +550,58 @@ class MainActivity : FragmentActivity() {
                 b.progressBar.setProgressCompat(done, true)
             }
             b.backupNowButton.isEnabled = true
-            b.backupNowButton.text = "Stop"
+            b.backupNowButton.text = getString(R.string.stop_backup)
             return
         }
 
         b.progressBar.visibility = View.GONE
+        b.backupNowButton.text = getString(R.string.back_up_now)
+
+        if (restoring) {
+            setStatusCard(
+                "Restoring files…",
+                "Copying from the drive to your phone. Files already on the phone are skipped.",
+                MR.attr.colorSecondaryContainer, MR.attr.colorOnSecondaryContainer,
+            )
+            b.backupNowButton.isEnabled = false
+            return
+        }
         b.backupNowButton.isEnabled = true
-        b.backupNowButton.text = "Back up now"
+
+        val jobs = Folders.load(this)
+        val last = Settings.lastStatus(this)
+        val dailyTimes = jobs.filter { it.enabled && it.dailyTime.isNotEmpty() }.map { it.dailyTime }.distinct()
+        val schedule = if (dailyTimes.isEmpty()) "" else " Daily backups run at ${dailyTimes.joinToString(", ")}."
 
         when {
-            !configured() -> setStatusCard(
+            !currentConnection().configured -> setStatusCard(
                 "Set up to start",
-                "Find your drive (step 1) and choose a folder (step 2).",
+                "Enter the router details (step 1).",
                 MR.attr.colorSurfaceVariant, MR.attr.colorOnSurfaceVariant,
             )
-            last == null -> setStatusCard(
-                "Ready",
-                "Press Back up now to run your first backup.",
-                MR.attr.colorPrimaryContainer, MR.attr.colorOnPrimaryContainer,
+            jobs.none { it.localUri.isNotEmpty() } -> setStatusCard(
+                "Add a folder",
+                "Choose a phone folder to back up.",
+                MR.attr.colorSurfaceVariant, MR.attr.colorOnSurfaceVariant,
             )
-            last.startsWith("Failed") || last.startsWith("Not set") || last.contains("failed") -> setStatusCard(
-                "The last backup had problems",
-                last,
+            last != "No runs yet" && isProblem(last) -> setStatusCard(
+                "The last run had problems",
+                last.substringAfter(": ") + schedule,
                 MR.attr.colorErrorContainer, MR.attr.colorOnErrorContainer,
             )
             else -> setStatusCard(
                 "Ready",
-                "Last backup: $last",
+                if (last == "No runs yet") "Press Back up now to run your first backup.$schedule"
+                else "Last run: ${last.substringAfter(": ")}$schedule",
                 MR.attr.colorPrimaryContainer, MR.attr.colorOnPrimaryContainer,
             )
         }
+    }
+
+    private fun isProblem(text: String): Boolean {
+        val s = text.substringAfter(": ")
+        return s.startsWith("Failed") || s.startsWith("Restore failed") || s.contains("failed") ||
+            s.startsWith("Not set up")
     }
 
     private fun setStatusCard(title: String, detail: String, container: Int, onContainer: Int) {
@@ -396,35 +613,32 @@ class MainActivity : FragmentActivity() {
         b.statusDetail.setTextColor(text)
     }
 
-    private fun renderTime() {
-        b.timeButton.text = if (dailyTime.isEmpty()) "Daily backup is off" else "Every day at $dailyTime"
-        b.timeButton.isEnabled = dailyTime.isNotEmpty()
-    }
-
-    private fun renderFolder() {
-        b.folderText.text = folderLabel(folderUri)
-    }
-
-    /** "primary:DCIM/Camera" shows as "Phone storage › DCIM/Camera". */
-    private fun folderLabel(uri: String): String {
-        if (uri.isEmpty()) return "No folder chosen"
-        val docId = runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(uri)) }.getOrNull()
-            ?: return "Folder chosen"
-        val volume = docId.substringBefore(':')
-        val path = docId.substringAfter(':', "")
-        val where = if (volume == "primary") "Phone storage" else "SD card"
-        return if (path.isEmpty()) where else "$where › $path"
+    /** Three steps for a new user. Hidden when all are done or when dismissed. */
+    private fun renderChecklist() {
+        val connected = Settings.connectionState(this) == "ok"
+        val hasFolder = Folders.load(this).any { it.localUri.isNotEmpty() }
+        val ran = Settings.history(this).isNotEmpty()
+        val allDone = connected && hasFolder && ran
+        b.checklistCard.visibility = if (Settings.checklistHidden(this) || allDone) View.GONE else View.VISIBLE
+        fun mark(done: Boolean) = if (done) "✓" else "○"
+        b.checklistText.text = listOf(
+            "${mark(connected)}  1. Test the router connection",
+            "${mark(hasFolder)}  2. Add a phone folder",
+            "${mark(ran)}  3. Press Back up now once to check it works",
+        ).joinToString("\n")
     }
 
     private fun renderHistory() {
         b.historyList.removeAllViews()
         val items = Settings.history(this)
         if (items.isEmpty()) {
-            b.historyList.addView(rowText("No runs yet."))
+            b.historyList.addView(bodyText(getString(R.string.no_runs)))
             return
         }
         for (item in items) {
-            val row = rowText(item)
+            val row = bodyText(item)
+            row.setPadding(0, 16, 0, 16)
+            row.minHeight = (48 * resources.displayMetrics.density).toInt()
             row.setOnClickListener {
                 MaterialAlertDialogBuilder(this)
                     .setTitle("Run details")
@@ -436,12 +650,9 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun rowText(text: String): TextView = TextView(this).apply {
+    private fun bodyText(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 14f
-        setPadding(0, 16, 0, 16)
+        textSize = 16f
         setTextColor(MaterialColors.getColor(b.root, MR.attr.colorOnSurface))
     }
-
-    private fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Phone to Drive</string>
+
+    <string name="back_up_now">Back up now</string>
+    <string name="stop_backup">Stop</string>
+    <string name="checklist_title">Get started</string>
+    <string name="hide_checklist">Hide</string>
+
+    <string name="section_router">Router and drive</string>
+    <string name="hint_router">Router address</string>
+    <string name="hint_drive">Drive name</string>
+    <string name="hint_user">Username (leave blank if none)</string>
+    <string name="hint_password">Password (leave blank if none)</string>
+    <string name="find_drive">Find my drive</string>
+    <string name="test_connection">Test connection</string>
+
+    <string name="section_folders">Phone folders to back up</string>
+    <string name="add_folder">Add a folder</string>
+    <string name="no_folders">No folders yet. Add one to start backing up.</string>
+
+    <string name="section_options">Options</string>
+    <string name="charging_only">Scheduled backups only while charging</string>
+    <string name="restore_from_drive">Restore from the drive</string>
+
+    <string name="section_history">Recent runs</string>
+    <string name="no_runs">No runs yet.</string>
+
+    <string name="choose_phone_folder">Choose phone folder</string>
+    <string name="hint_drive_folder">Folder on the drive (optional)</string>
+    <string name="helper_drive_folder">For example: Phone. Leave blank to use the top of the drive.</string>
+    <string name="after_copy_title">After each file is copied</string>
+    <string name="after_keep">Keep it on the phone</string>
+    <string name="after_move">Move it to a \"backed up\" folder</string>
+    <string name="after_delete">Delete it from the phone</string>
+    <string name="what_to_back_up">What to back up</string>
+    <string name="type_photos">Photos</string>
+    <string name="type_videos">Videos</string>
+    <string name="type_audio">Audio</string>
+    <string name="type_docs">Documents</string>
+    <string name="type_other">Other files</string>
+    <string name="hint_max_size">Skip files larger than (MB)</string>
+    <string name="helper_max_size">Leave blank for no limit.</string>
+    <string name="schedule_title">Schedule</string>
+    <string name="daily_on">Back up every day</string>
+    <string name="daily_time">Time: 02:00</string>
+    <string name="folder_enabled">Include this folder in backups</string>
+    <string name="remove_folder">Remove this folder</string>
+    <string name="folder_title">Folder settings</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+</resources>

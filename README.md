@@ -72,6 +72,7 @@ All released versions are listed here. The newest is at the top. You can also se
 
 | Version | Date | Download | Notes |
 |---|---|---|---|
+| 3.0 | 2026-12-23 | [PhoneToDrive-v3.0.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v3.0/PhoneToDrive-v3.0.apk) | Several phone folders, each with its own drive folder, after-copy choice, schedule, and filters (photos, videos, audio, documents, size limit). Restore from the drive. Charging-only option. Connection status dot and a first-run checklist. Larger text and bigger touch targets. |
 | 2.1 | 2026-12-23 | [PhoneToDrive-v2.1.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v2.1/PhoneToDrive-v2.1.apk) | Adds a **Stop** button. A stopped backup finishes the file in progress, so no file is left half-copied. |
 | 2.0 | 2026-12-23 | [PhoneToDrive-v2.0.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v2.0/PhoneToDrive-v2.0.apk) | New look: Material 3 with Material You colours, a new icon, a status card at the top, four setup steps, autosave, friendly names, confirmation before Delete or Move, and plain-language errors. See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md). |
 | 1.4 | 2026-12-23 | [PhoneToDrive-v1.4.apk](https://github.com/dunedenze/PhoneToDrive/releases/download/v1.4/PhoneToDrive-v1.4.apk) | Run history, live progress, encrypted password, and a **Test connection** button. |
