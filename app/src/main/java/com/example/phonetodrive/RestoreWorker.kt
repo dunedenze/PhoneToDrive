@@ -72,6 +72,8 @@ class RestoreWorker(private val ctx: Context, params: WorkerParameters) : Worker
         for (e in entries) {
             val name = e.fileName
             if (name == "." || name == "..") continue
+            // Half-written files from an interrupted backup. They are never restored.
+            if (name.endsWith(SyncWorker.TEMP_SUFFIX)) continue
             val path = if (remote.isEmpty()) name else "$remote\\$name"
             val isDir = (e.fileAttributes and com.hierynomus.msfscc.FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
             if (isDir) {

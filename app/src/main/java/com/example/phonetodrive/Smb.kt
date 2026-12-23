@@ -74,6 +74,8 @@ object Smb {
     fun explain(e: Throwable): String {
         val text = (e.message ?: "") + " " + e.javaClass.simpleName
         return when {
+            text.contains("SHARING_VIOLATION", ignoreCase = true) || text.contains("c0000043", ignoreCase = true) ->
+                "File is busy on the router. Restart the router if this repeats."
             text.contains("LOGON") || text.contains("ACCESS_DENIED") ->
                 "The router didn't accept the login. If it asks for a username and password, type them in and try again."
             text.contains("BAD_NETWORK_NAME") || text.contains("OBJECT_NAME_NOT_FOUND") ||

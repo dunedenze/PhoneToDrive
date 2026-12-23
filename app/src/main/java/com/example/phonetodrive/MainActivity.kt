@@ -532,6 +532,19 @@ class MainActivity : FragmentActivity() {
 
     private fun renderStatus() {
         val r = running
+        if (r != null && r.progress.getBoolean("waiting", false)) {
+            setStatusCard(
+                title = "Waiting for the previous backup to finish…",
+                detail = "It is finishing its current file. This one starts automatically.",
+                container = MR.attr.colorSecondaryContainer,
+                onContainer = MR.attr.colorOnSecondaryContainer,
+            )
+            b.progressBar.visibility = View.VISIBLE
+            b.progressBar.isIndeterminate = true
+            b.backupNowButton.isEnabled = true
+            b.backupNowButton.text = getString(R.string.stop_backup)
+            return
+        }
         if (r != null) {
             val p = r.progress
             val done = p.getInt("done", 0)
